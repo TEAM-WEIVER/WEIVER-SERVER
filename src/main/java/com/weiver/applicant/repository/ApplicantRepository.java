@@ -18,6 +18,14 @@ public interface ApplicantRepository extends JpaRepository<Applicant, Long> {
     Optional<Applicant> findByEmailAndDeletedFalse(String email);
     Optional<Applicant> findByPublicIdAndDeletedFalse(String publicId);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT a FROM Applicant a WHERE a.publicId = :publicId AND a.deleted = false")
+    Optional<Applicant> findByPublicIdAndDeletedFalseForUpdate(@Param("publicId") String publicId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT a FROM Applicant a WHERE a.applicantId = :id AND a.deleted = false")
+    Optional<Applicant> findByIdAndDeletedFalseForUpdate(@Param("id") Long id);
+
     /**
      * 분석 제출·완료 처리용: 지원자 행을 비관적 쓰기 잠금으로 조회한다.
      * 지원자 행을 먼저 잠그고 그다음 제출 건 행을 다룬다(순서 고정).
