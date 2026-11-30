@@ -42,6 +42,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.cookie;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -75,13 +76,18 @@ class ApplicantAccountControllerTest {
     @Test
     void unlinkKakao_expiresRefreshCookie() throws Exception {
         authenticate();
-        ResponseCookie expired = ResponseCookie.from("refreshToken", "").maxAge(0).build();
+        ResponseCookie expired = ResponseCookie.from("refreshToken", "")
+                .path("/").httpOnly(true).sameSite("Lax").maxAge(0).build();
         when(cookieProvider.createExpiredRefreshTokenCookie()).thenReturn(expired);
         when(accountRemovalService.unlinkKakao(PUBLIC_ID)).thenReturn(true);
 
         mockMvc.perform(delete(BASE_URL + "/kakao"))
                 .andExpect(status().isOk())
-                .andExpect(header().string(HttpHeaders.SET_COOKIE, expired.toString()));
+                .andExpect(cookie().value("refreshToken", ""))
+                .andExpect(cookie().maxAge("refreshToken", 0))
+                .andExpect(cookie().path("refreshToken", "/"))
+                .andExpect(cookie().httpOnly("refreshToken", true))
+                .andExpect(cookie().sameSite("refreshToken", "Lax"));
 
         verify(accountRemovalService).unlinkKakao(PUBLIC_ID);
     }
