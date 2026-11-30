@@ -58,6 +58,8 @@ public class ApplicantWithdrawalRepository {
     }
 
     public void deleteApplicantAndRelatedData(Applicant applicant) {
+        // 먼저 호출자가 삭제한 카카오 연결을 DB에 반영한다.
+        entityManager.flush();
         deleteRelatedData("""
                 delete from Notification n where n.matchResult in
                     (select m from MatchResult m where m.applicant = :applicant)
@@ -75,9 +77,9 @@ public class ApplicantWithdrawalRepository {
             deleteRelatedData("delete from " + record.getSimpleName() + " r where r.applicant = :applicant", applicant);
         }
 
-        entityManager.remove(applicant);
-        // 외래 키 위반을 확인한 뒤에만 S3 객체를 파기한다.
-        entityManager.flush();
+        // 일괄 삭제한 자식이 영속성 컨텍스트에 있을 수 있어 부모도 일괄 삭제한다.
+        deleteRelatedData("delete from Applicant a where a = :applicant", applicant);
+        entityManager.clear();
     }
 
     private void deleteRelatedData(String query, Applicant applicant) {
