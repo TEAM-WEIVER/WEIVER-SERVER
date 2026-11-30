@@ -16,6 +16,7 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.jpa.repository.config.EnableJpaAuditing;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -23,6 +24,10 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -30,7 +35,11 @@ import java.util.concurrent.Future;
 
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -42,6 +51,21 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class KakaoUnlinkInboxServiceTest {
 
+    private static final String OPERATOR_FIND_FAILURE_SQL = """
+            SELECT id, failed_at, failure_code
+            FROM kakao_unlink_receipts
+            WHERE id = ? AND failed_at IS NOT NULL
+            """;
+
+    private static final String OPERATOR_REQUEUE_SQL = """
+            UPDATE kakao_unlink_receipts
+            SET failed_at = NULL, failure_code = NULL
+            WHERE id = ?
+              AND failed_at = ?
+              AND failure_code IS NOT NULL
+            RETURNING id
+            """;
+
     @Container
     @ServiceConnection
     static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:15-alpine");
@@ -51,6 +75,9 @@ class KakaoUnlinkInboxServiceTest {
 
     @Autowired
     private KakaoUnlinkReceiptRepository receipts;
+
+    @Autowired
+    private JdbcTemplate jdbc;
 
     @MockitoBean
     private ApplicantAccountRemovalService accountRemovalService;
@@ -64,7 +91,8 @@ class KakaoUnlinkInboxServiceTest {
     void receivingCommitsTheReceiptBeforeProcessingAndSuccessErasesIt() {
         inbox.accept(123456789L);
 
-        assertThat(receipts.findAll()).singleElement().satisfies(receipt -> {
+        List<KakaoUnlinkReceipt> pending = receipts.findAll();
+        assertThat(pending).singleElement().satisfies(receipt -> {
             assertThat(receipt.getKakaoUserId()).isEqualTo(123456789L);
             assertThat(receipt.getFailedAt()).isNull();
         });
@@ -72,7 +100,7 @@ class KakaoUnlinkInboxServiceTest {
 
         inbox.processNext();
 
-        verify(accountRemovalService).handleKakaoUnlink(123456789L);
+        verify(accountRemovalService).handleKakaoUnlink(123456789L, pending.getFirst().getCreateTime());
         assertThat(receipts.findAll()).isEmpty();
     }
 
@@ -82,7 +110,7 @@ class KakaoUnlinkInboxServiceTest {
         doAnswer(invocation -> {
             receipts.saveAndFlush(KakaoUnlinkReceipt.builder().kakaoUserId(987654321L).build());
             throw new BusinessException(ErrorCode.KAKAO_PROVIDER_ERROR);
-        }).when(accountRemovalService).handleKakaoUnlink(123456789L);
+        }).when(accountRemovalService).handleKakaoUnlink(eq(123456789L), any(LocalDateTime.class));
 
         inbox.processNext();
         inbox.processNext();
@@ -92,8 +120,34 @@ class KakaoUnlinkInboxServiceTest {
             assertThat(receipt.getFailedAt()).isNotNull();
             assertThat(receipt.getFailureCode()).isEqualTo("KAKAO_PROVIDER_ERROR");
         });
-        verify(accountRemovalService).handleKakaoUnlink(123456789L);
+        verify(accountRemovalService).handleKakaoUnlink(eq(123456789L), any(LocalDateTime.class));
         verifyNoMoreInteractions(accountRemovalService);
+    }
+
+    @Test
+    void operatorCanRequeueOnlyTheObservedFailureAndPreservesOriginalReceiptTime() {
+        inbox.accept(123456789L);
+        doThrow(new BusinessException(ErrorCode.KAKAO_PROVIDER_ERROR))
+                .doNothing().when(accountRemovalService).handleKakaoUnlink(eq(123456789L), any(LocalDateTime.class));
+        inbox.processNext();
+        KakaoUnlinkReceipt failed = receipts.findAll().getFirst();
+        assertThat(jdbc.queryForList(OPERATOR_FIND_FAILURE_SQL, failed.getId())).singleElement().satisfies(row ->
+                assertThat(row).containsEntry("failure_code", "KAKAO_PROVIDER_ERROR").doesNotContainKey("kakao_user_id"));
+
+        assertThat(requeue(failed.getId(), failed.getFailedAt().minusSeconds(1))).isEmpty();
+        assertThat(requeue(failed.getId(), failed.getFailedAt())).containsExactly(failed.getId());
+        assertThat(requeue(failed.getId(), failed.getFailedAt())).isEmpty();
+        assertThat(jdbc.queryForList(OPERATOR_FIND_FAILURE_SQL, failed.getId())).isEmpty();
+        assertThat(receipts.findById(failed.getId())).hasValueSatisfying(pending -> {
+            assertThat(pending.getFailedAt()).isNull();
+            assertThat(pending.getFailureCode()).isNull();
+            assertThat(pending.getCreateTime()).isEqualTo(failed.getCreateTime());
+        });
+
+        inbox.processNext();
+
+        verify(accountRemovalService, times(2)).handleKakaoUnlink(123456789L, failed.getCreateTime());
+        assertThat(receipts.findById(failed.getId())).isEmpty();
     }
 
     @Test
@@ -105,7 +159,7 @@ class KakaoUnlinkInboxServiceTest {
             processing.countDown();
             assertThat(complete.await(5, SECONDS)).isTrue();
             return null;
-        }).when(accountRemovalService).handleKakaoUnlink(123456789L);
+        }).when(accountRemovalService).handleKakaoUnlink(eq(123456789L), any(LocalDateTime.class));
 
         try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
             Future<?> first = executor.submit(inbox::processNext);
@@ -118,8 +172,12 @@ class KakaoUnlinkInboxServiceTest {
             first.get(5, SECONDS);
         }
         assertThat(receipts.findAll()).isEmpty();
-        verify(accountRemovalService).handleKakaoUnlink(123456789L);
+        verify(accountRemovalService).handleKakaoUnlink(eq(123456789L), any(LocalDateTime.class));
         verifyNoMoreInteractions(accountRemovalService);
+    }
+
+    private List<Long> requeue(Long receiptId, Instant expectedFailedAt) {
+        return jdbc.queryForList(OPERATOR_REQUEUE_SQL, Long.class, receiptId, expectedFailedAt.atOffset(ZoneOffset.UTC));
     }
 
     @TestConfiguration

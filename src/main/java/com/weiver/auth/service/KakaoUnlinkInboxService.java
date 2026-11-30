@@ -43,7 +43,8 @@ public class KakaoUnlinkInboxService {
     private void process(KakaoUnlinkReceipt receipt) {
         try {
             // 수신함 행 잠금을 유지해 회원 처리의 롤백과 실패 기록을 다른 트랜잭션에서 처리한다.
-            accountTransaction.executeWithoutResult(status -> accountRemovalService.handleKakaoUnlink(receipt.getKakaoUserId()));
+            accountTransaction.executeWithoutResult(status ->
+                    accountRemovalService.handleKakaoUnlink(receipt.getKakaoUserId(), receipt.getCreateTime()));
         } catch (RuntimeException failure) {
             ErrorCode errorCode = failure instanceof BusinessException businessFailure
                     ? businessFailure.getCode() : ErrorCode.INTERNAL_SERVER_ERROR;

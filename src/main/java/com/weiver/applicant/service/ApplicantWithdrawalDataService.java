@@ -5,8 +5,9 @@ import com.weiver.applicant.domain.ApplicantAnalysisSubmission;
 import com.weiver.applicant.repository.ApplicantWithdrawalRepository;
 import com.weiver.global.exception.BusinessException;
 import com.weiver.global.exception.ErrorCode;
+import com.weiver.global.s3.domain.S3WithdrawalDeletion;
 import com.weiver.global.s3.dto.S3ObjectLocation;
-import com.weiver.global.s3.service.S3WithdrawalEraser;
+import com.weiver.global.s3.repository.S3WithdrawalDeletionRepository;
 import com.weiver.global.speech.config.SpeechProperties;
 import com.weiver.interview.domain.InterviewSession;
 import com.weiver.interview.dto.response.InterviewTurnDTO;
@@ -34,23 +35,23 @@ public class ApplicantWithdrawalDataService {
     );
 
     private final ApplicantWithdrawalRepository withdrawalRepository;
+    private final S3WithdrawalDeletionRepository deletions;
     private final S3Client s3Client;
-    private final S3WithdrawalEraser eraser;
     private final String publicBucket;
     private final String privateBucket;
     private final String questionAudioDir;
 
     public ApplicantWithdrawalDataService(
             ApplicantWithdrawalRepository withdrawalRepository,
+            S3WithdrawalDeletionRepository deletions,
             S3Client s3Client,
-            S3WithdrawalEraser eraser,
             SpeechProperties speechProperties,
             @Value("${spring.cloud.aws.s3.bucket.public}") String publicBucket,
             @Value("${spring.cloud.aws.s3.bucket.private}") String privateBucket
     ) {
         this.withdrawalRepository = withdrawalRepository;
+        this.deletions = deletions;
         this.s3Client = s3Client;
-        this.eraser = eraser;
         this.publicBucket = publicBucket;
         this.privateBucket = privateBucket;
         this.questionAudioDir = speechProperties.tts().s3Dir();
@@ -58,7 +59,7 @@ public class ApplicantWithdrawalDataService {
 
     /**
      * 지원자 행을 잠그고 카카오 연결 행을 삭제한 탈퇴 트랜잭션에서 호출한다.
-     * S3 파기에 실패하면 DB 삭제를 롤백해 재시도에 사용할 파일 위치를 보존한다.
+     * 계정 데이터 파기와 함께 S3 객체 위치를 커밋해 별도 작업에서 파기한다.
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public void purge(Applicant applicant) {
@@ -75,9 +76,9 @@ public class ApplicantWithdrawalDataService {
         }
 
         withdrawalRepository.deleteApplicantAndRelatedData(applicant);
-        for (S3ObjectLocation object : objects) {
-            eraser.erase(object.bucket(), object.key());
-        }
+        deletions.saveAll(objects.stream()
+                .map(object -> S3WithdrawalDeletion.builder().bucket(object.bucket()).objectKey(object.key()).build())
+                .toList());
     }
 
     private void addUploadedObject(Set<S3ObjectLocation> objects, String url, String bucket, String prefix) {

@@ -13,6 +13,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDateTime;
 import java.util.Optional;
 
 @Service
@@ -49,7 +50,7 @@ public class ApplicantAccountRemovalService {
         purge(applicant);
     }
 
-    public void handleKakaoUnlink(Long kakaoUserId) {
+    public void handleKakaoUnlink(Long kakaoUserId, LocalDateTime receivedAt) {
         links.lockKakaoUser(kakaoUserId);
         ApplicantKakaoAccount observed = links.findByKakaoUserId(kakaoUserId).orElse(null);
         if (observed == null) {
@@ -64,8 +65,9 @@ public class ApplicantAccountRemovalService {
         ApplicantKakaoAccount current = findLink(applicant)
                 .filter(link -> link.getId().equals(observed.getId()))
                 .orElse(null);
-        // 연결 해제 웹훅에는 발생 시각이 없다. 현재 카카오 연결을 확인해 재연결을 보호한다.
-        if (current == null || kakao.isConnected(kakaoUserId)) {
+        // 수동 재처리도 최초 수신 시각을 사용해 수신 이후 연결된 회원을 보호한다.
+        // 웹훅에 발생 시각이 없으므로 현재 카카오 연결 상태도 확인한다.
+        if (current == null || !current.getCreateTime().isBefore(receivedAt) || kakao.isConnected(kakaoUserId)) {
             return;
         }
         if (applicant.hasLocalPassword()) {

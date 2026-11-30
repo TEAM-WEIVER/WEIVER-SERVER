@@ -15,6 +15,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.time.LocalDateTime;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -33,6 +34,7 @@ class ApplicantAccountRemovalServiceTest {
     private static final String PUBLIC_ID = "applicant-id";
     private static final long APPLICANT_ID = 1L;
     private static final long KAKAO_ID = 7L;
+    private static final LocalDateTime RECEIVED_AT = LocalDateTime.of(2026, 11, 30, 12, 0);
 
     @Mock private ApplicantRepository applicants;
     @Mock private ApplicantKakaoAccountRepository links;
@@ -150,7 +152,7 @@ class ApplicantAccountRemovalServiceTest {
         ApplicantKakaoAccount link = link(applicant, 1L);
         stubCallbackLink(applicant, link, link);
 
-        service.handleKakaoUnlink(KAKAO_ID);
+        service.handleKakaoUnlink(KAKAO_ID, RECEIVED_AT);
 
         var order = inOrder(links, applicants, kakao);
         order.verify(links).lockKakaoUser(KAKAO_ID);
@@ -167,7 +169,7 @@ class ApplicantAccountRemovalServiceTest {
         ApplicantKakaoAccount link = link(applicant, 1L);
         stubCallbackLink(applicant, link, link);
 
-        service.handleKakaoUnlink(KAKAO_ID);
+        service.handleKakaoUnlink(KAKAO_ID, RECEIVED_AT);
 
         verify(links).delete(link);
         verify(auth).invalidateSessions(applicant);
@@ -176,7 +178,7 @@ class ApplicantAccountRemovalServiceTest {
 
     @Test
     void duplicateExternalUnlinkWithNoLinkHasNoSideEffects() {
-        service.handleKakaoUnlink(KAKAO_ID);
+        service.handleKakaoUnlink(KAKAO_ID, RECEIVED_AT);
 
         verifyNoInteractions(applicants, kakao, withdrawalData, auth);
     }
@@ -188,9 +190,25 @@ class ApplicantAccountRemovalServiceTest {
         stubCallbackLink(applicant, newLink, newLink);
         when(kakao.isConnected(KAKAO_ID)).thenReturn(true);
 
-        service.handleKakaoUnlink(KAKAO_ID);
+        service.handleKakaoUnlink(KAKAO_ID, RECEIVED_AT);
 
         verifyNoInteractions(withdrawalData, auth);
+        verify(links).lockKakaoUser(KAKAO_ID);
+        verify(links).findByKakaoUserId(KAKAO_ID);
+        verify(links).findByApplicant_ApplicantId(APPLICANT_ID);
+        verifyNoMoreInteractions(links);
+    }
+
+    @Test
+    void replayDoesNotRemoveALinkCreatedAfterTheOriginalReceipt() {
+        Applicant applicant = applicant(null);
+        ApplicantKakaoAccount newLink = link(applicant, 2L);
+        ReflectionTestUtils.setField(newLink, "createTime", RECEIVED_AT.plusSeconds(1));
+        stubCallbackLink(applicant, newLink, newLink);
+
+        service.handleKakaoUnlink(KAKAO_ID, RECEIVED_AT);
+
+        verifyNoInteractions(kakao, withdrawalData, auth);
         verify(links).lockKakaoUser(KAKAO_ID);
         verify(links).findByKakaoUserId(KAKAO_ID);
         verify(links).findByApplicant_ApplicantId(APPLICANT_ID);
@@ -202,7 +220,7 @@ class ApplicantAccountRemovalServiceTest {
         Applicant applicant = applicant(null);
         stubCallbackLink(applicant, link(applicant, 1L), link(applicant, 2L));
 
-        service.handleKakaoUnlink(KAKAO_ID);
+        service.handleKakaoUnlink(KAKAO_ID, RECEIVED_AT);
 
         verifyNoInteractions(kakao, withdrawalData, auth);
     }
@@ -228,6 +246,7 @@ class ApplicantAccountRemovalServiceTest {
     private ApplicantKakaoAccount link(Applicant applicant, Long id) {
         ApplicantKakaoAccount link = ApplicantKakaoAccount.builder().applicant(applicant).kakaoUserId(KAKAO_ID).build();
         ReflectionTestUtils.setField(link, "id", id);
+        ReflectionTestUtils.setField(link, "createTime", RECEIVED_AT.minusSeconds(1));
         return link;
     }
 }
