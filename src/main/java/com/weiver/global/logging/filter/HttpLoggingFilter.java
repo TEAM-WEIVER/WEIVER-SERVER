@@ -51,7 +51,9 @@ public class HttpLoggingFilter extends OncePerRequestFilter {
     private void logRequest(HttpServletRequest request) {
         String path = request.getRequestURI();
         boolean kakaoCallback = WhiteListConfig.KAKAO_CALLBACK_PATH.equals(path)
-                || WhiteListConfig.KAKAO_CALLBACK_PATH.equals(request.getServletPath());
+                || WhiteListConfig.KAKAO_CALLBACK_PATH.equals(request.getServletPath())
+                || WhiteListConfig.KAKAO_UNLINK_WEBHOOK_PATH.equals(path)
+                || WhiteListConfig.KAKAO_UNLINK_WEBHOOK_PATH.equals(request.getServletPath());
         log.info(
                 "[HTTP REQUEST] method={} uri={} query={} clientIp={} userAgent={}",
                 request.getMethod(),

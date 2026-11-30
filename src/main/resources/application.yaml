@@ -39,3 +39,6 @@ auth:
     redirect-uri: ${KAKAO_REDIRECT_URI:}
     frontend-return-uri: ${KAKAO_FRONTEND_RETURN_URI:}
     local-frontend-return-uri: ${KAKAO_FRONTEND_RETURN_URI_LOCAL:}
+    app-id: ${KAKAO_APP_ID:}
+    admin-key: ${KAKAO_ADMIN_KEY:}
+    primary-admin-key: ${KAKAO_PRIMARY_ADMIN_KEY:}

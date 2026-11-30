@@ -19,7 +19,7 @@ import java.util.concurrent.RejectedExecutionException;
 /**
  * 질문을 음성(TTS)으로 만들어 S3에 저장하고, 텍스트와 음성 URL을 한 메시지(QUESTION_READY)로 푸시한다.
  *
- * <p>트랜잭션을 쓰지 않는다. RabbitMQ 리스너 스레드가 TTS를 기다리지 않도록 {@link SpeechTtsExecutor}에서 실행하며,
+ * <p>RabbitMQ 리스너 스레드가 TTS를 기다리지 않도록 {@link SpeechTtsExecutor}에서 실행하며,
  * 어떤 이유로든 음성을 만들지 못하면(TTS·S3 오류, 스레드풀 포화, 대기 시간 초과) 텍스트만 푸시해 면접이 멈추지 않게 한다.
  * 브라우저는 그때 기본 TTS로 질문을 읽는다.
  */
@@ -33,6 +33,7 @@ public class InterviewQuestionVoiceService {
     private final S3Service s3Service;
     private final SimpMessagingTemplate messagingTemplate;
     private final SpeechTtsExecutor ttsExecutor;
+    private final ApplicantVoiceTaskGuard taskGuard;
     private final String s3Dir;
     private final Duration maxQueueWait;
 
@@ -41,12 +42,14 @@ public class InterviewQuestionVoiceService {
             S3Service s3Service,
             SimpMessagingTemplate messagingTemplate,
             SpeechTtsExecutor ttsExecutor,
-            SpeechProperties speechProperties
+            SpeechProperties speechProperties,
+            ApplicantVoiceTaskGuard taskGuard
     ) {
         this.speechSynthesizer = speechSynthesizer;
         this.s3Service = s3Service;
         this.messagingTemplate = messagingTemplate;
         this.ttsExecutor = ttsExecutor;
+        this.taskGuard = taskGuard;
         this.s3Dir = speechProperties.tts().s3Dir();
         this.maxQueueWait = speechProperties.tts().executor().maxQueueWait();
     }
@@ -57,11 +60,13 @@ public class InterviewQuestionVoiceService {
     public void dispatch(QuestionVoiceCommand command) {
         long enqueuedAtNanos = System.nanoTime();
         try {
-            ttsExecutor.execute(() -> process(command, enqueuedAtNanos));
+            ttsExecutor.execute(() -> taskGuard.runForExistingApplicant(command.applicantPublicId(),
+                    () -> process(command, enqueuedAtNanos)));
         } catch (RejectedExecutionException e) {
             log.warn("[Speech] TTS 스레드풀 포화로 텍스트만 푸시합니다. sessionId={}, sequence={}",
                     command.interviewSessionId(), command.sequence());
-            push(command, null, AudioStatus.UNAVAILABLE);
+            taskGuard.runForExistingApplicant(command.applicantPublicId(),
+                    () -> push(command, null, AudioStatus.UNAVAILABLE));
         }
     }
 

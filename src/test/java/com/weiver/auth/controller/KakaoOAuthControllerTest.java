@@ -9,6 +9,7 @@ import com.weiver.auth.service.KakaoApplicantAccountService;
 import com.weiver.auth.service.KakaoOAuthClient;
 import com.weiver.auth.service.KakaoOAuthProperties;
 import com.weiver.auth.service.KakaoOAuthService;
+import com.weiver.auth.service.KakaoUnlinkInboxService;
 import com.weiver.auth.service.dto.ApplicantLoginResult;
 import com.weiver.global.common.UserRole;
 import com.weiver.global.config.CorsConfig;
@@ -62,6 +63,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.verify;
@@ -71,10 +73,11 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@WebMvcTest(KakaoOAuthController.class)
+@WebMvcTest({KakaoOAuthController.class, KakaoUnlinkWebhookController.class})
 @ExtendWith(OutputCaptureExtension.class)
 @Import({CorsConfig.class, SecurityConfig.class, JwtAuthenticationFilter.class, JwtTokenProvider.class,
         BearerTokenResolver.class, SecurityErrorResponseWriter.class, CsrfCookieFilter.class, KakaoOAuthService.class,
@@ -97,11 +100,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "auth.kakao.client-secret=mock-kakao-secret",
         "auth.kakao.redirect-uri=https://api.weiverai.com/api/auth/applicants/kakao/callback",
         "auth.kakao.frontend-return-uri=https://weiverai.com/auth/kakao/return",
-        "auth.kakao.local-frontend-return-uri=https://weiver.local.weiverai.com:3000/auth/kakao/return"
+        "auth.kakao.local-frontend-return-uri=https://weiver.local.weiverai.com:3000/auth/kakao/return",
+        "auth.kakao.app-id=1234",
+        "auth.kakao.primary-admin-key=webhook-test-key"
 })
 class KakaoOAuthControllerTest {
 
     private static final String BASE = "/api/auth/applicants/kakao";
+    private static final String UNLINK_WEBHOOK = BASE + "/unlink/webhook";
     private static final String BROWSER = "__Host-WEIVER_KAKAO_BROWSER";
     private static final String RESULT = "__Host-WEIVER_KAKAO_RESULT_";
     private static final String PUBLIC_ID = "applicant-public-id";
@@ -118,6 +124,8 @@ class KakaoOAuthControllerTest {
     private KakaoOAuthClient client;
     @MockitoBean
     private KakaoApplicantAccountService accounts;
+    @MockitoBean
+    private KakaoUnlinkInboxService inbox;
     @MockitoBean
     private BlacklistTokenRepository blacklistTokenRepository;
     @MockitoBean
@@ -388,6 +396,85 @@ class KakaoOAuthControllerTest {
                 .andExpect(status().isSeeOther());
         assertThat(output.getAll()).contains("uri=" + BASE + "/callback")
                 .doesNotContain(code, start.state());
+    }
+
+    @Test
+    void unlinkWebhookAcceptsValidProviderFormWithoutCsrfOrJwt() throws Exception {
+        mockMvc.perform(unlinkWebhook("1234", "123456789", "UNLINK_FROM_APPS")
+                        .header(HttpHeaders.AUTHORIZATION, "KakaoAK webhook-test-key"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(""));
+
+        verify(inbox).accept(123456789L);
+    }
+
+    @Test
+    void unlinkWebhookRejectsMissingCredentialAndApplicantBearer() throws Exception {
+        mockMvc.perform(unlinkWebhook("1234", "123456789", "UNLINK_FROM_APPS"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.errorCode").value("UNAUTHORIZED"));
+        mockMvc.perform(unlinkWebhook("1234", "123456789", "UNLINK_FROM_APPS")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(UserRole.APPLICANT)))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.errorCode").value("UNAUTHORIZED"));
+
+        verifyNoInteractions(inbox);
+    }
+
+    @Test
+    void unlinkWebhookRejectsWrongAppId() throws Exception {
+        mockMvc.perform(unlinkWebhook("9999", "123456789", "UNLINK_FROM_APPS")
+                        .header(HttpHeaders.AUTHORIZATION, "KakaoAK webhook-test-key"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("FORBIDDEN"));
+
+        verifyNoInteractions(inbox);
+    }
+
+    @Test
+    void unlinkWebhookRejectsAmbiguousUserIdAndUnknownReason() throws Exception {
+        mockMvc.perform(unlinkWebhook("1234", "9223372036854775808", "UNLINK_FROM_APPS")
+                        .header(HttpHeaders.AUTHORIZATION, "KakaoAK webhook-test-key"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
+        mockMvc.perform(unlinkWebhook("1234", "123456789", "UNEXPECTED_TYPE")
+                        .header(HttpHeaders.AUTHORIZATION, "KakaoAK webhook-test-key"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
+        mockMvc.perform(unlinkWebhook("1234", "123456789", "UNLINK_FROM_APPS")
+                        .formField("user_id", "987654321")
+                        .header(HttpHeaders.AUTHORIZATION, "KakaoAK webhook-test-key"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
+
+        verifyNoInteractions(inbox);
+    }
+
+    @Test
+    void incompleteSignupWebhookNeverRemovesRegisteredAccount() throws Exception {
+        mockMvc.perform(unlinkWebhook("1234", "123456789", "INCOMPLETE_SIGN_UP")
+                        .header(HttpHeaders.AUTHORIZATION, "KakaoAK webhook-test-key"))
+                .andExpect(status().isOk());
+
+        verifyNoInteractions(inbox);
+    }
+
+    @Test
+    void unlinkWebhookDoesNotAcknowledgeAnUnsavedReceipt() throws Exception {
+        doThrow(new BusinessException(ErrorCode.INTERNAL_SERVER_ERROR))
+                .when(inbox).accept(123456789L);
+
+        mockMvc.perform(unlinkWebhook("1234", "123456789", "UNLINK_FROM_APPS")
+                        .header(HttpHeaders.AUTHORIZATION, "KakaoAK webhook-test-key"))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.errorCode").value("INTERNAL_SERVER_ERROR"));
+    }
+
+    private MockHttpServletRequestBuilder unlinkWebhook(String appId, String userId, String referrerType) {
+        return post(UNLINK_WEBHOOK)
+                .formField("app_id", appId)
+                .formField("user_id", userId)
+                .formField("referrer_type", referrerType);
     }
 
     private Start start(MockHttpServletRequestBuilder request) throws Exception {

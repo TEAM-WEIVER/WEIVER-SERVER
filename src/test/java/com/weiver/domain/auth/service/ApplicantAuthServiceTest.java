@@ -31,6 +31,7 @@ import com.weiver.auth.service.ApplicantVerificationCodeGenerator;
 import com.weiver.auth.service.dto.ApplicantLoginResult;
 import com.weiver.auth.service.EmailVerificationService;
 import com.weiver.auth.service.KakaoApplicantAccountService;
+import com.weiver.auth.service.KakaoOAuthClient;
 import com.weiver.applicant.service.ApplicantProvider;
 import com.weiver.global.common.UserRole;
 import com.weiver.global.exception.BusinessException;
@@ -77,6 +78,7 @@ public class ApplicantAuthServiceTest {
     @Mock private ApplicantAgreementRepository applicantAgreementRepository;
     @Mock private ApplicantEmailVerificationRepository emailVerificationRepository;
     @Mock private ApplicantKakaoAccountRepository applicantKakaoAccountRepository;
+    @Mock private KakaoOAuthClient kakaoOAuthClient;
     @Mock private ApplicantSignupTokenRepository signupTokenRepository;
     @Mock private ApplicantPasswordReauthTokenRepository passwordReauthTokenRepository;
     @Mock private ApplicantVerificationCodeGenerator codeGenerator;
@@ -613,7 +615,7 @@ public class ApplicantAuthServiceTest {
         long tokenVersion = 0L;
         long ttlMillis = 1000L * 60 * 60 * 24 * 14;
 
-        when(applicantRepository.findByEmailAndDeletedFalse(email)).thenReturn(Optional.of(applicant));
+        when(applicantRepository.findByEmailAndDeletedFalseForUpdate(email)).thenReturn(Optional.of(applicant));
         when(passwordEncoder.matches(rawPassword, "encoded")).thenReturn(true);
         when(tokenVersionRepository.getCurrentVersion(publicId, UserRole.APPLICANT)).thenReturn(tokenVersion);
         when(jwtTokenProvider.createAccessToken(publicId, UserRole.APPLICANT, tokenVersion)).thenReturn("access");
@@ -644,7 +646,7 @@ public class ApplicantAuthServiceTest {
         ApplicantKakaoAccount account = ApplicantKakaoAccount.builder().applicant(applicant)
                 .kakaoUserId(123L).build();
         var accountService = new KakaoApplicantAccountService(applicantRepository, applicantKakaoAccountRepository,
-                emailVerificationRepository, applicantAuthService, passwordEncoder);
+                emailVerificationRepository, applicantAuthService, passwordEncoder, kakaoOAuthClient);
 
         when(applicantRepository.findByPublicIdAndDeletedFalse(publicId)).thenReturn(Optional.of(applicant));
         when(applicantRepository.findByPublicIdAndDeletedFalseForUpdate(publicId)).thenReturn(Optional.of(applicant));
@@ -654,7 +656,7 @@ public class ApplicantAuthServiceTest {
         when(emailVerificationRepository.incrementAttemptCount(eq(emailCodeKey), any(Duration.class))).thenReturn(1L);
         when(passwordEncoder.encode(password)).thenReturn("encoded");
         allowLoginAttempt(email);
-        when(applicantRepository.findByEmailAndDeletedFalse(email)).thenReturn(Optional.of(applicant));
+        when(applicantRepository.findByEmailAndDeletedFalseForUpdate(email)).thenReturn(Optional.of(applicant));
         when(passwordEncoder.matches(password, "encoded")).thenReturn(true);
         when(tokenVersionRepository.getCurrentVersion(publicId, UserRole.APPLICANT)).thenReturn(1L);
         when(jwtTokenProvider.createAccessToken(publicId, UserRole.APPLICANT, 1L)).thenReturn("access");
@@ -678,7 +680,7 @@ public class ApplicantAuthServiceTest {
         // given
         allowLoginAttempt("none@test.com");
         ApplicantLoginRequestDTO request = new ApplicantLoginRequestDTO("none@test.com", "Pass1234!");
-        when(applicantRepository.findByEmailAndDeletedFalse("none@test.com")).thenReturn(Optional.empty());
+        when(applicantRepository.findByEmailAndDeletedFalseForUpdate("none@test.com")).thenReturn(Optional.empty());
 
         // when & then
         assertThatThrownBy(() -> applicantAuthService.login(request))
@@ -703,7 +705,7 @@ public class ApplicantAuthServiceTest {
                 .build();
         ReflectionTestUtils.setField(applicant, "applicantId", 1L);
 
-        when(applicantRepository.findByEmailAndDeletedFalse("user@test.com")).thenReturn(Optional.of(applicant));
+        when(applicantRepository.findByEmailAndDeletedFalseForUpdate("user@test.com")).thenReturn(Optional.of(applicant));
         when(passwordEncoder.matches("wrong", "encoded")).thenReturn(false);
 
         // when & then
@@ -723,7 +725,7 @@ public class ApplicantAuthServiceTest {
         ApplicantLoginRequestDTO request = new ApplicantLoginRequestDTO("pending@test.com", "Pass1234!");
         Applicant pending = pendingApplicant("pending@test.com");
 
-        when(applicantRepository.findByEmailAndDeletedFalse("pending@test.com")).thenReturn(Optional.of(pending));
+        when(applicantRepository.findByEmailAndDeletedFalseForUpdate("pending@test.com")).thenReturn(Optional.of(pending));
         when(passwordEncoder.matches("Pass1234!", pending.getPassword())).thenReturn(true);
 
         // when & then
@@ -733,70 +735,6 @@ public class ApplicantAuthServiceTest {
 
         verify(jwtTokenProvider, never()).createAccessToken(anyString(), any(UserRole.class), anyLong());
         verify(refreshTokenRepository, never()).save(anyString(), any(UserRole.class), anyString(), anyLong());
-    }
-
-    @Test
-    @DisplayName("회원탈퇴 성공 시 RefreshToken 삭제 후 Applicant를 soft-delete 처리한다.")
-    public void withdraw_success() {
-        // given
-        String publicId = "uuid-applicant-5";
-        Applicant applicant = Applicant.builder()
-                .email("user@test.com")
-                .password("encoded")
-                .role(UserRole.APPLICANT)
-                .publicId(publicId)
-                .status(ApplicantStatus.ACTIVE)
-                .build();
-        ReflectionTestUtils.setField(applicant, "applicantId", 5L);
-
-        when(applicantRepository.findByPublicIdAndDeletedFalseForUpdate(publicId)).thenReturn(Optional.of(applicant));
-
-        // when
-        applicantAuthService.withdraw(publicId);
-
-        // then
-        verify(refreshTokenRepository).deleteByPublicId(publicId, UserRole.APPLICANT);
-        assertThat(applicant.isDeleted()).isTrue();
-        assertThat(applicant.getDeletedAt()).isNotNull();
-    }
-
-    @Test
-    @DisplayName("탈퇴 대상 사용자가 없으면 APPLICANT_NOT_FOUND 예외")
-    public void withdraw_applicantNotFound() {
-        // given
-        String publicId = "uuid-missing";
-        when(applicantRepository.findByPublicIdAndDeletedFalseForUpdate(publicId)).thenReturn(Optional.empty());
-
-        // when & then
-        assertThatThrownBy(() -> applicantAuthService.withdraw(publicId))
-                .isInstanceOf(BusinessException.class)
-                .hasMessage(ErrorCode.APPLICANT_NOT_FOUND.defaultMessage);
-
-        verify(refreshTokenRepository, never()).deleteByPublicId(anyString(), any(UserRole.class));
-    }
-
-    @Test
-    @DisplayName("카카오 연결 회원은 기존 탈퇴 경로에서 계정과 세션을 변경하지 않는다")
-    void withdraw_linkedKakaoAccount_leavesAccountAndSessionUnchanged() {
-        String publicId = "uuid-kakao-applicant";
-        Applicant applicant = Applicant.builder()
-                .publicId(publicId)
-                .email("kakao@example.com")
-                .status(ApplicantStatus.ACTIVE)
-                .build();
-        ReflectionTestUtils.setField(applicant, "applicantId", 7L);
-        given(applicantRepository.findByPublicIdAndDeletedFalseForUpdate(publicId))
-                .willReturn(Optional.of(applicant));
-        given(applicantKakaoAccountRepository.existsByApplicant_ApplicantId(7L)).willReturn(true);
-
-        assertThatThrownBy(() -> applicantAuthService.withdraw(publicId))
-                .isInstanceOf(BusinessException.class)
-                .extracting("code")
-                .isEqualTo(ErrorCode.KAKAO_WITHDRAWAL_UNAVAILABLE);
-
-        assertThat(applicant.isDeleted()).isFalse();
-        assertThat(applicant.getStatus()).isEqualTo(ApplicantStatus.ACTIVE);
-        verifyNoInteractions(refreshTokenRepository);
     }
 
     @Test
@@ -1347,7 +1285,7 @@ public class ApplicantAuthServiceTest {
         // given
         String email = "none@test.com";
         allowLoginAttempt(email);
-        given(applicantRepository.findByEmailAndDeletedFalse(email)).willReturn(Optional.empty());
+        given(applicantRepository.findByEmailAndDeletedFalseForUpdate(email)).willReturn(Optional.empty());
 
         // when & then
         assertThatThrownBy(() -> applicantAuthService.login(new ApplicantLoginRequestDTO(email, "Pass1234!")))
@@ -1365,7 +1303,7 @@ public class ApplicantAuthServiceTest {
         // given
         String email = "user@test.com";
         allowLoginAttempt(email);
-        given(applicantRepository.findByEmailAndDeletedFalse(email)).willReturn(Optional.of(activeApplicant(email)));
+        given(applicantRepository.findByEmailAndDeletedFalseForUpdate(email)).willReturn(Optional.of(activeApplicant(email)));
         given(passwordEncoder.matches("wrong", "encoded")).willReturn(false);
 
         // when & then
@@ -1384,7 +1322,7 @@ public class ApplicantAuthServiceTest {
         // given
         String email = "user@test.com";
         allowLoginAttempt(email);
-        given(applicantRepository.findByEmailAndDeletedFalse(email)).willReturn(Optional.of(activeApplicant(email)));
+        given(applicantRepository.findByEmailAndDeletedFalseForUpdate(email)).willReturn(Optional.of(activeApplicant(email)));
         given(passwordEncoder.matches("Pass1234!", "encoded")).willReturn(true);
 
         // when
@@ -1401,7 +1339,7 @@ public class ApplicantAuthServiceTest {
         String email = "user@test.com";
         given(loginAttemptRepository.tryAcquire(email, UserRole.APPLICANT, 5, Duration.ofMinutes(15), Duration.ofMinutes(15)))
                 .willReturn(true, true, true, true, true, false);
-        given(applicantRepository.findByEmailAndDeletedFalse(email)).willReturn(Optional.of(activeApplicant(email)));
+        given(applicantRepository.findByEmailAndDeletedFalseForUpdate(email)).willReturn(Optional.of(activeApplicant(email)));
         given(passwordEncoder.matches("wrong", "encoded")).willReturn(false);
 
         // when & then: 1~5번째는 비밀번호 검사 후 INVALID_PASSWORD

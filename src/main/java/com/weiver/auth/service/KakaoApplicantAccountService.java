@@ -40,6 +40,7 @@ public class KakaoApplicantAccountService {
     private final ApplicantEmailVerificationRepository emailVerificationRepository;
     private final ApplicantAuthService applicantAuthService;
     private final PasswordEncoder passwordEncoder;
+    private final KakaoOAuthClient kakaoOAuthClient;
 
     public SignupStatus classifySignup(String email) {
         if (!StringUtils.hasText(email)) {
@@ -84,6 +85,7 @@ public class KakaoApplicantAccountService {
     @Transactional
     public String completeSignup(KakaoProfile profile, KakaoSignupCompleteRequestDTO request) {
         applicantAuthService.validateRequiredAgreements(request.agreements());
+        kakaoAccountRepository.lockKakaoUser(profile.kakaoUserId());
         if (kakaoAccountRepository.findByKakaoUserId(profile.kakaoUserId()).isPresent()) {
             throw new BusinessException(ErrorCode.KAKAO_ACCOUNT_ALREADY_LINKED);
         }
@@ -95,6 +97,7 @@ public class KakaoApplicantAccountService {
             case SIGNUP_REQUIRED -> { }
         }
 
+        requireConnected(profile.kakaoUserId(), ErrorCode.INVALID_SIGNUP_TOKEN);
         Applicant applicant;
         try {
             applicant = applicantRepository.saveAndFlush(Applicant.builder().email(email).build());
@@ -129,6 +132,7 @@ public class KakaoApplicantAccountService {
 
     @Transactional
     public void completeLink(String publicId, Long kakaoUserId) {
+        kakaoAccountRepository.lockKakaoUser(kakaoUserId);
         Applicant applicant = requireActive(applicantRepository.findByPublicIdAndDeletedFalseForUpdate(publicId));
         if (!applicant.hasLocalPassword()) {
             throw new BusinessException(ErrorCode.INVALID_CURRENT_PASSWORD);
@@ -137,7 +141,14 @@ public class KakaoApplicantAccountService {
                 || kakaoAccountRepository.findByKakaoUserId(kakaoUserId).isPresent()) {
             throw new BusinessException(ErrorCode.KAKAO_ACCOUNT_ALREADY_LINKED);
         }
+        requireConnected(kakaoUserId, ErrorCode.INVALID_KAKAO_OAUTH_TICKET);
         saveLink(applicant, kakaoUserId);
+    }
+
+    private void requireConnected(long kakaoUserId, ErrorCode error) {
+        if (!kakaoOAuthClient.isConnected(kakaoUserId)) {
+            throw new BusinessException(error);
+        }
     }
 
     private void saveLink(Applicant applicant, Long kakaoUserId) {

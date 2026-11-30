@@ -5,6 +5,7 @@ import com.weiver.auth.controller.ApplicantAccountController;
 import com.weiver.auth.controller.KakaoOAuthController;
 import com.weiver.auth.dto.request.ApplicantPasswordSetupRequestDTO;
 import com.weiver.auth.dto.response.ApplicantLoginMethodsResponseDTO;
+import com.weiver.auth.service.ApplicantAccountRemovalService;
 import com.weiver.auth.service.KakaoApplicantAccountService;
 import com.weiver.auth.service.KakaoOAuthService;
 import com.weiver.global.common.UserRole;
@@ -23,6 +24,7 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseCookie;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -36,9 +38,11 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -57,6 +61,7 @@ class ApplicantAccountControllerTest {
     @Autowired private ObjectMapper objectMapper;
 
     @MockitoBean private KakaoApplicantAccountService accountService;
+    @MockitoBean private ApplicantAccountRemovalService accountRemovalService;
     @MockitoBean private KakaoOAuthService kakaoOAuthService;
     @MockitoBean private CookieProvider cookieProvider;
     @MockitoBean private BearerTokenResolver bearerTokenResolver;
@@ -65,6 +70,48 @@ class ApplicantAccountControllerTest {
     @AfterEach
     void clearAuthentication() {
         SecurityContextHolder.clearContext();
+    }
+
+    @Test
+    void unlinkKakao_expiresRefreshCookie() throws Exception {
+        authenticate();
+        ResponseCookie expired = ResponseCookie.from("refreshToken", "").maxAge(0).build();
+        when(cookieProvider.createExpiredRefreshTokenCookie()).thenReturn(expired);
+        when(accountRemovalService.unlinkKakao(PUBLIC_ID)).thenReturn(true);
+
+        mockMvc.perform(delete(BASE_URL + "/kakao"))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.SET_COOKIE, expired.toString()));
+
+        verify(accountRemovalService).unlinkKakao(PUBLIC_ID);
+    }
+
+    @Test
+    void unlinkKakao_alreadyUnlinkedKeepsCurrentSession() throws Exception {
+        authenticate();
+
+        mockMvc.perform(delete(BASE_URL + "/kakao"))
+                .andExpect(status().isOk())
+                .andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
+    }
+
+    @Test
+    void unlinkKakao_requiresAuthentication() throws Exception {
+        mockMvc.perform(delete(BASE_URL + "/kakao"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.errorCode").value("UNAUTHORIZED"));
+    }
+
+    @Test
+    void unlinkKakao_withoutPasswordDoesNotExpireCookie() throws Exception {
+        authenticate();
+        doThrow(new BusinessException(ErrorCode.KAKAO_PASSWORD_REQUIRED))
+                .when(accountRemovalService).unlinkKakao(PUBLIC_ID);
+
+        mockMvc.perform(delete(BASE_URL + "/kakao"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value("KAKAO_PASSWORD_REQUIRED"))
+                .andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
     }
 
     @Test
