@@ -21,12 +21,14 @@ import java.net.URL;
 import java.time.Duration;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.then;
+import static org.mockito.BDDMockito.willThrow;
 
 @ExtendWith(MockitoExtension.class)
 class S3ServiceTest {
@@ -206,5 +208,30 @@ class S3ServiceTest {
         assertThat(s3Service.resolveObjectLocation("https://exa mple.com/a b.pdf")).isEmpty();
         assertThat(s3Service.resolveObjectLocation("https://" + PRIVATE_BUCKET + ".s3.ap-northeast-2.amazonaws.com/")).isEmpty();
         then(s3Template).shouldHaveNoInteractions();
+    }
+
+    @Test
+    @DisplayName("정리용 삭제는 기존 삭제와 같은 버킷·키로 S3 객체를 지운다")
+    void deleteFileQuietly_deletesSameObjectAsDeleteFile() {
+        // when
+        s3Service.deleteFileQuietly("https://" + PUBLIC_BUCKET + ".s3.ap-northeast-2.amazonaws.com/profiles/old.png");
+
+        // then
+        then(s3Template).should().deleteObject(PUBLIC_BUCKET, "profiles/old.png");
+    }
+
+    @Test
+    @DisplayName("정리용 삭제는 S3 삭제가 실패해도 예외를 던지지 않는다(기존 deleteFile은 FAIL_DELETE_FILE)")
+    void deleteFileQuietly_swallowsDeleteFailure() {
+        // given
+        String fileUrl = "https://" + PRIVATE_BUCKET + ".s3.ap-northeast-2.amazonaws.com/portfolios/old.pdf";
+        willThrow(new RuntimeException("S3 unavailable")).given(s3Template).deleteObject(anyString(), anyString());
+
+        // when & then
+        assertThatCode(() -> s3Service.deleteFileQuietly(fileUrl)).doesNotThrowAnyException();
+        assertThatThrownBy(() -> s3Service.deleteFile(fileUrl))
+                .isInstanceOf(BusinessException.class)
+                .extracting("code")
+                .isEqualTo(ErrorCode.FAIL_DELETE_FILE);
     }
 }

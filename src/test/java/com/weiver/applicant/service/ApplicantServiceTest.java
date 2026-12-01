@@ -24,9 +24,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.time.LocalDate;
@@ -109,9 +111,8 @@ class ApplicantServiceTest {
         // 사진을 안 보냈으니 기존 사진 URL이 그대로 유지되었는지 확인
         assertThat(realApplicant.getPhotoUrl()).isEqualTo("https://old-photo.url");
 
-        // 사진이 없으므로 S3 관련 메서드가 "절대 호출되지 않았음(never)"을 검증
-        verify(s3Service, never()).deleteFile(anyString());
-        verify(s3Service, never()).publicUpload(any(), anyString());
+        // 사진이 없으므로 S3가 전혀 호출되지 않았음을 검증
+        verifyNoInteractions(s3Service);
     }
     
     @Test
@@ -274,11 +275,73 @@ class ApplicantServiceTest {
         applicantService.updateApplicantInfo(publicId, realRequestDTO, mockFile);
 
         // Then
-        verify(s3Service, times(1)).deleteFile(oldPhotoUrl);
-        verify(s3Service, times(1)).publicUpload(mockFile, "profiles");
+        // 업로드 → DB 반영 → 기존 파일 삭제 순서여야 롤백 시 원본 이미지가 유실되지 않는다.
+        InOrder inOrder = inOrder(s3Service, applicantRepository);
+        inOrder.verify(s3Service).publicUpload(mockFile, "profiles");
+        inOrder.verify(applicantRepository).save(realApplicant);
+        inOrder.verify(s3Service).deleteFileQuietly(oldPhotoUrl);
 
         assertThat(realApplicant.getPhotoUrl()).isEqualTo(newPhotoUrl);
         assertThat(realApplicant.getName()).isEqualTo("김철수");
+    }
+
+    @Test
+    @DisplayName("이메일이 중복이면 사진을 S3에 올리지 않고 EMAIL_ALREADY_EXISTS 예외가 발생한다.")
+    void updateApplicantInfo_DuplicateEmail_DoesNotUpload() {
+        // Given
+        String publicId = "2222";
+        Applicant realApplicant = Applicant.builder()
+                .applicantId(1L)
+                .publicId(publicId)
+                .email("old@email.com")
+                .photoUrl("https://weiver-public-bucket/old-profile.jpg")
+                .build();
+        ApplicantInfoRequestDTO requestDTO = new ApplicantInfoRequestDTO(
+                "김철수", "taken@email.com", "010-5678-1234", "서울시", LocalDate.of(1999, 1, 1)
+        );
+        MultipartFile mockFile = mock(MultipartFile.class);
+
+        given(applicantRepository.findByPublicId(publicId)).willReturn(Optional.of(realApplicant));
+        given(applicantRepository.existsByEmail("taken@email.com")).willReturn(true);
+
+        // When & Then
+        assertThatThrownBy(() -> applicantService.updateApplicantInfo(publicId, requestDTO, mockFile))
+                .isInstanceOf(BusinessException.class)
+                .extracting("code")
+                .isEqualTo(ErrorCode.EMAIL_ALREADY_EXISTS);
+        verifyNoInteractions(s3Service);
+        verify(applicantRepository, never()).save(any(Applicant.class));
+    }
+
+    @Test
+    @DisplayName("DB 반영이 실패하면 방금 올린 사진만 지우고 기존 사진은 남긴 채 원래 예외를 던진다.")
+    void updateApplicantInfo_SaveFails_DeletesOnlyNewPhoto() {
+        // Given
+        String publicId = "2222";
+        String oldPhotoUrl = "https://weiver-public-bucket/old-profile.jpg";
+        String newPhotoUrl = "https://weiver-public-bucket/new-profile.jpg";
+        Applicant realApplicant = Applicant.builder()
+                .applicantId(1L)
+                .publicId(publicId)
+                .photoUrl(oldPhotoUrl)
+                .build();
+        ApplicantInfoRequestDTO requestDTO = new ApplicantInfoRequestDTO(
+                "김철수", null, "010-5678-1234", "서울시", LocalDate.of(1999, 1, 1)
+        );
+        MultipartFile mockFile = mock(MultipartFile.class);
+        given(mockFile.isEmpty()).willReturn(false);
+
+        given(applicantRepository.findByPublicId(publicId)).willReturn(Optional.of(realApplicant));
+        given(s3Service.publicUpload(mockFile, "profiles")).willReturn(newPhotoUrl);
+        DataIntegrityViolationException failure = new DataIntegrityViolationException("update failed");
+        given(applicantRepository.save(realApplicant)).willThrow(failure);
+
+        // When & Then
+        assertThatThrownBy(() -> applicantService.updateApplicantInfo(publicId, requestDTO, mockFile))
+                .isSameAs(failure);
+        verify(s3Service).deleteFileQuietly(newPhotoUrl);
+        verify(s3Service, never()).deleteFileQuietly(oldPhotoUrl);
+        verify(s3Service, never()).deleteFile(anyString());
     }
 
     @Test

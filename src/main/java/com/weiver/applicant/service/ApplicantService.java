@@ -42,16 +42,11 @@ public class ApplicantService {
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public void updateApplicantInfo(String publicId, ApplicantInfoRequestDTO requestDTO, MultipartFile profileImage) {
 
-        // 새 프로필 이미지 업로드는 DB 접근 이전, 트랜잭션 경계 밖에서 먼저 수행해 URL을 확보한다.
-        String newPhotoUrl = null;
-        if (profileImage != null && !profileImage.isEmpty()) {
-            newPhotoUrl = s3Service.publicUpload(profileImage, "profiles");
-        }
-
         Applicant applicant = getApplicant(publicId);
         String previousPhotoUrl = applicant.getPhotoUrl();
 
         // 이메일이 실제로 변경되는 경우에만 중복 검사한다.
+        // 업로드보다 먼저 검사해, 중복으로 실패할 요청의 이미지가 S3에 남지 않게 한다.
         String newEmail = requestDTO.email();
         if (StringUtils.hasText(newEmail)
                 && !newEmail.equals(applicant.getEmail())
@@ -59,13 +54,28 @@ public class ApplicantService {
             throw new BusinessException(ErrorCode.EMAIL_ALREADY_EXISTS);
         }
 
+        // 새 프로필 이미지 업로드는 트랜잭션 경계 밖에서 수행한다.
+        String newPhotoUrl = null;
+        if (profileImage != null && !profileImage.isEmpty()) {
+            newPhotoUrl = s3Service.publicUpload(profileImage, "profiles");
+        }
+
         String photoUrl = (newPhotoUrl != null) ? newPhotoUrl : previousPhotoUrl;
-        applicant.updateInfo(requestDTO, photoUrl);
-        applicantRepository.save(applicant);
+        try {
+            applicant.updateInfo(requestDTO, photoUrl);
+            applicantRepository.save(applicant);
+        } catch (RuntimeException e) {
+            // DB 반영이 실패하면 방금 올린 이미지를 지운다. 이 삭제가 실패해도 원래 예외를 그대로 던진다.
+            if (newPhotoUrl != null) {
+                s3Service.deleteFileQuietly(newPhotoUrl);
+            }
+            throw e;
+        }
 
         // DB 반영이 확정된 뒤 기존 파일을 삭제해 롤백 시 원본 이미지가 유실되지 않게 한다.
+        // 삭제가 실패해도 수정은 이미 반영됐으므로 성공으로 응답한다.
         if (newPhotoUrl != null && StringUtils.hasText(previousPhotoUrl)) {
-            s3Service.deleteFile(previousPhotoUrl);
+            s3Service.deleteFileQuietly(previousPhotoUrl);
         }
     }
 
