@@ -33,6 +33,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -147,6 +149,63 @@ class NotificationRepositoryTest {
         assertThat(notificationRepository.findById(unread.getNotificationId()).orElseThrow().getIsRead()).isTrue();
         assertThat(notificationRepository.findById(alreadyRead.getNotificationId()).orElseThrow().getIsRead()).isTrue();
         assertThat(notificationRepository.findById(otherUnread.getNotificationId()).orElseThrow().getIsRead()).isFalse();
+    }
+
+    @Test
+    @DisplayName("공고별 새로운 지원자 수는 읽지 않은 알림의 매칭 건수 합이며, 읽은 알림과 요청하지 않은 공고는 제외한다.")
+    void countNewApplicantsByJdIds_SumsUnreadMatchCounts() {
+        // given
+        Company company = persistCompany("count-target", "count-target-login");
+        MatchResult firstJobMatch = persistMatchResult(company, "count-first");
+        MatchResult secondJobMatch = persistMatchResult(company, "count-second");
+        MatchResult excludedJobMatch = persistMatchResult(company, "count-excluded");
+        persistNotification(company, firstJobMatch, "first-batch", 3);
+        persistNotification(company, firstJobMatch, "second-batch", 2);
+        Notification read = persistNotification(company, firstJobMatch, "read-batch", 5);
+        read.markAsRead();
+        persistNotification(company, excludedJobMatch, "excluded", 4);
+        entityManager.flush();
+        // 매칭 건수 없이 저장된 이전 알림은 DB 기본값 1로 채워진다(운영 SQL과 같은 DEFAULT 1).
+        insertNotificationWithoutMatchCount(company, secondJobMatch);
+        entityManager.clear();
+
+        Long firstJdId = firstJobMatch.getJobPosting().getJdId();
+        Long secondJdId = secondJobMatch.getJobPosting().getJdId();
+
+        // when
+        List<Object[]> rows = notificationRepository.countNewApplicantsByJdIds(List.of(firstJdId, secondJdId));
+
+        // then
+        Map<Long, Long> counts = rows.stream().collect(Collectors.toMap(
+                row -> ((Number) row[0]).longValue(),
+                row -> ((Number) row[1]).longValue()));
+        assertThat(counts).containsOnly(
+                Map.entry(firstJdId, 5L),
+                Map.entry(secondJdId, 1L));
+    }
+
+    private void insertNotificationWithoutMatchCount(Company company, MatchResult matchResult) {
+        entityManager.createNativeQuery("""
+                        INSERT INTO notifications (type, message, is_read, company_id, match_id, jd_id, create_time)
+                        VALUES ('RESUME_MATCH_TALENT', 'legacy', false, :companyId, :matchId, :jdId, now())
+                        """)
+                .setParameter("companyId", company.getCompanyId())
+                .setParameter("matchId", matchResult.getMatchId())
+                .setParameter("jdId", matchResult.getJobPosting().getJdId())
+                .executeUpdate();
+    }
+
+    private Notification persistNotification(Company company, MatchResult matchResult, String message, int matchCount) {
+        Notification notification = Notification.builder()
+                .company(company)
+                .matchId(matchResult.getMatchId())
+                .jdId(matchResult.getJobPosting().getJdId())
+                .type(NotificationType.RESUME_MATCH_TALENT)
+                .message(message)
+                .matchCount(matchCount)
+                .build();
+        entityManager.persist(notification);
+        return notification;
     }
 
     private Company persistCompany(String publicId, String loginId) {

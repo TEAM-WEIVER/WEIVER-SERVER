@@ -21,7 +21,7 @@ public record JobPostingsDetails(
         @Schema(description = "세부 직무", example = "백엔드 개발자")
         String detailedJob,
 
-        @Schema(description = "이 공고의 읽지 않은 새로운 지원자 수", example = "12")
+        @Schema(description = "이 공고의 새로운 지원자 수. 읽지 않은 매칭 알림에 담긴 새 매칭 건수의 합이며, 알림을 읽으면 그만큼 줄어든다.", example = "12")
         Long newApplicantCount
 ) {
     public static JobPostingsDetails of(JobPosting jobPosting, long newApplicantCount){

@@ -94,6 +94,8 @@ class NotificationSchedulerTest {
                 "[프론트엔드 개발자] 공고에 1건의 새로운 매칭이 있습니다.");
         assertThat(captor.getValue()).extracting(Notification::getMatchId).containsExactly(3L, 4L);
         assertThat(captor.getValue()).extracting(Notification::getJdId).containsExactly(1L, 2L);
+        // 공고별 새로운 지원자 수를 합산할 수 있도록 메시지의 매칭 건수를 알림에도 저장한다.
+        assertThat(captor.getValue()).extracting(Notification::getMatchCount).containsExactly(3, 1);
         assertThat(captor.getValue()).allSatisfy(notification -> {
             assertThat(notification.getCompany()).isSameAs(company);
             assertThat(notification.getType()).isEqualTo(NotificationType.RESUME_MATCH_TALENT);
