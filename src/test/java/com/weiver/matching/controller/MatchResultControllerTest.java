@@ -2,6 +2,8 @@ package com.weiver.matching.controller;
 
 import com.weiver.analysis.type.CulturefitStyle;
 import com.weiver.global.common.UserRole;
+import com.weiver.global.exception.BusinessException;
+import com.weiver.global.exception.ErrorCode;
 import com.weiver.global.security.cookie.CookieProvider;
 import com.weiver.global.security.jwt.JwtAuthenticationFilter;
 import com.weiver.global.security.jwt.JwtTokenProvider;
@@ -21,7 +23,6 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Pageable;
 import org.springframework.http.MediaType;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
@@ -34,6 +35,8 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -85,7 +88,7 @@ class MatchResultControllerTest {
         );
         Page<ApplicantListResponseDTO> mockPage = new PageImpl<>(List.of(dummyDto), PageRequest.of(0, 10), 1);
 
-        given(matchResultService.searchApplicantList(any(ApplicantSearchCondition.class), any(Pageable.class), any(String.class)))
+        given(matchResultService.searchApplicantList(any(ApplicantSearchCondition.class), anyInt(), anyInt(), any(String.class)))
                 .willReturn(ApplicantListPageResponseDTO.from(mockPage));
 
         // when & then
@@ -97,6 +100,8 @@ class MatchResultControllerTest {
                 .andExpect(jsonPath("$.data.content[0].applicantName").value("이현우"))
                 .andExpect(jsonPath("$.data.content[0].skillScore").value(90.0))
                 .andDo(print());
+
+        verify(matchResultService).searchApplicantList(any(ApplicantSearchCondition.class), eq(0), eq(10), eq("company-1"));
     }
 
     @Test
@@ -106,7 +111,7 @@ class MatchResultControllerTest {
         Long jdId = 1L;
         Page<ApplicantListResponseDTO> emptyPage = new PageImpl<>(List.of(), PageRequest.of(0, 5), 0);
 
-        given(matchResultService.searchApplicantList(any(ApplicantSearchCondition.class), any(Pageable.class), any(String.class)))
+        given(matchResultService.searchApplicantList(any(ApplicantSearchCondition.class), anyInt(), anyInt(), any(String.class)))
                 .willReturn(ApplicantListPageResponseDTO.from(emptyPage));
 
         // when
@@ -125,7 +130,7 @@ class MatchResultControllerTest {
 
         // then
         ArgumentCaptor<ApplicantSearchCondition> conditionCaptor = ArgumentCaptor.forClass(ApplicantSearchCondition.class);
-        verify(matchResultService).searchApplicantList(conditionCaptor.capture(), any(Pageable.class), any(String.class));
+        verify(matchResultService).searchApplicantList(conditionCaptor.capture(), eq(0), eq(5), eq("company-1"));
 
         ApplicantSearchCondition capturedCondition = conditionCaptor.getValue();
         assertThat(capturedCondition.jdId()).isEqualTo(jdId);
@@ -161,6 +166,25 @@ class MatchResultControllerTest {
                         .contentType(MediaType.APPLICATION_JSON))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("BIND_FAILED"))
+                .andDo(print());
+    }
+
+    @Test
+    @DisplayName("엣지케이스: 범위를 벗어난 page·size는 컨트롤러가 PageRequest를 만들지 않고 서비스로 넘겨 400 BAD_REQUEST로 응답한다.")
+    void searchApplicants_InvalidPageRequest_BadRequest() throws Exception {
+        // given
+        Long jdId = 1L;
+        given(matchResultService.searchApplicantList(any(ApplicantSearchCondition.class), eq(-1), eq(101), any(String.class)))
+                .willThrow(new BusinessException(ErrorCode.BAD_REQUEST, "page는 0 이상, size는 1 이상 100 이하여야 합니다."));
+
+        // when & then
+        mockMvc.perform(get("/api/job-postings/{jdId}/applicants", jdId)
+                        .param("page", "-1")
+                        .param("size", "101")
+                        .with(customAuth("company-1"))
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("BAD_REQUEST"))
                 .andDo(print());
     }
 }

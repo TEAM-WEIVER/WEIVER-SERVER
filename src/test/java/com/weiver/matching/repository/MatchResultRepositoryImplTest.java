@@ -15,6 +15,8 @@ import com.weiver.matching.domain.MatchResult;
 import com.weiver.matching.dto.request.ApplicantSearchCondition;
 import com.weiver.matching.dto.response.ApplicantListResponseDTO;
 import jakarta.persistence.EntityManager;
+import org.hibernate.SessionFactory;
+import org.hibernate.stat.Statistics;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -42,7 +44,11 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @Testcontainers
-@DataJpaTest
+// 목록 조회가 실행하는 SQL 수를 검증하기 위해 Hibernate 통계를 켠다.
+@DataJpaTest(properties = {
+        "spring.jpa.properties.hibernate.generate_statistics=true",
+        "spring.jpa.properties.hibernate.session.events.log=false"
+})
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Import({MatchResultRepositoryTest.QueryDslTestConfig.class, MatchResultRepositoryImpl.class})
 class MatchResultRepositoryTest {
@@ -273,5 +279,133 @@ class MatchResultRepositoryTest {
         Page<ApplicantListResponseDTO> result = matchResultRepositoryCustom.searchApplicants(condition, pageable);
 
         assertThat(result.getTotalElements()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("프로젝션: 엔티티 대신 컬럼만 조회해도 응답 필드가 모두 채워진다.")
+    void searchApplicants_Projection_MapsAllFields() {
+        JobPosting mappingJobPosting = persistJobPosting("프로젝션 매핑 검증 공고");
+        Applicant mapped = Applicant.builder()
+                .publicId("pub-map")
+                .name("박매핑")
+                .email("map@test.com")
+                .password("password123!")
+                .phoneNumber("010-5555-6666")
+                .photoUrl("https://cdn.example.com/profile/map.png")
+                .build();
+        em.persist(mapped);
+        em.persist(MatchResult.builder().jobPosting(mappingJobPosting).applicant(mapped).skillScore(77.5f).build());
+        em.persist(CultureReport.builder()
+                .applicant(mapped)
+                .culturefitStyles(CulturefitStyle.STRATEGIC_GUARDIAN)
+                .culturefitTag(List.of("팀워크", "리더십"))
+                .build());
+        em.persist(TechnicalSkillReport.builder().applicant(mapped).skillTags(List.of("Kotlin", "Kafka")).build());
+        em.persist(WorkExperience.builder()
+                .applicant(mapped)
+                .companyName("C 기업")
+                .position("데이터 엔지니어")
+                .employmentType(EmploymentType.CONTRACT)
+                .isRecognized(false)
+                .startDate(LocalDate.of(2023, 1, 1))
+                .endDate(LocalDate.of(2024, 12, 31))
+                .build());
+        em.flush();
+        em.clear();
+
+        ApplicantSearchCondition condition = ApplicantSearchCondition.builder()
+                .jdId(mappingJobPosting.getJdId())
+                .build();
+
+        List<ApplicantListResponseDTO> content =
+                matchResultRepositoryCustom.searchApplicants(condition, PageRequest.of(0, 10)).getContent();
+
+        assertThat(content).containsExactly(new ApplicantListResponseDTO(
+                "pub-map",
+                "https://cdn.example.com/profile/map.png",
+                "박매핑",
+                "데이터 엔지니어",
+                77.5f,
+                CulturefitStyle.STRATEGIC_GUARDIAN.getDescription(),
+                List.of("팀워크", "리더십"),
+                List.of("Kotlin", "Kafka")
+        ));
+    }
+
+    @Test
+    @DisplayName("프로젝션: 지원자 컬럼을 목록 쿼리 조인에서 함께 가져와 지원자 IN 조회가 추가로 나가지 않는다.")
+    void searchApplicants_Projection_NoExtraApplicantQuery() {
+        ApplicantSearchCondition condition = ApplicantSearchCondition.builder()
+                .jdId(testJobPosting.getJdId())
+                .build();
+        Statistics statistics = em.getEntityManagerFactory().unwrap(SessionFactory.class).getStatistics();
+        statistics.clear();
+
+        // 첫 페이지 결과(2건)가 size(10)보다 적어 count 쿼리는 생략되므로, 목록 쿼리 1개만 실행되어야 한다.
+        Page<ApplicantListResponseDTO> result = matchResultRepositoryCustom.searchApplicants(condition, PageRequest.of(0, 10));
+
+        assertThat(result.getContent()).extracting(ApplicantListResponseDTO::publicId).containsExactly("pub-1", "pub-2");
+        assertThat(statistics.getPrepareStatementCount()).isEqualTo(1);
+        assertThat(statistics.getEntityLoadCount()).isZero();
+    }
+
+    @Test
+    @DisplayName("정렬: 점수와 생성 시각이 같으면 match_id 내림차순으로 정렬되어 페이지 사이에 중복·누락이 없다.")
+    void searchApplicants_TieBreakByMatchId() {
+        JobPosting tieJobPosting = persistJobPosting("정렬 동점 검증 공고");
+        persistMatchedApplicant(tieJobPosting, "tie-1", "동점일", 70f);
+        persistMatchedApplicant(tieJobPosting, "tie-2", "동점이", 70f);
+        persistMatchedApplicant(tieJobPosting, "tie-3", "동점삼", 70f);
+        em.flush();
+        // 감사(auditing)가 create_time을 덮어쓰므로 저장 후 같은 값으로 맞춘다.
+        int updated = em.createNativeQuery("update match_results set create_time = :createTime where jd_id = :jdId")
+                .setParameter("createTime", LocalDateTime.of(2026, 1, 1, 0, 0))
+                .setParameter("jdId", tieJobPosting.getJdId())
+                .executeUpdate();
+        em.clear();
+        // 전제(점수·생성 시각 모두 동점)가 깨지면 createTime만으로도 순서가 맞아 테스트가 무의미해진다.
+        assertThat(updated).isEqualTo(3);
+
+        ApplicantSearchCondition condition = ApplicantSearchCondition.builder()
+                .jdId(tieJobPosting.getJdId())
+                .build();
+
+        List<String> all = matchResultRepositoryCustom.searchApplicants(condition, PageRequest.of(0, 10))
+                .getContent().stream().map(ApplicantListResponseDTO::publicId).toList();
+        List<String> firstPage = matchResultRepositoryCustom.searchApplicants(condition, PageRequest.of(0, 2))
+                .getContent().stream().map(ApplicantListResponseDTO::publicId).toList();
+        List<String> secondPage = matchResultRepositoryCustom.searchApplicants(condition, PageRequest.of(1, 2))
+                .getContent().stream().map(ApplicantListResponseDTO::publicId).toList();
+
+        assertThat(all).containsExactly("tie-3", "tie-2", "tie-1");
+        assertThat(firstPage).containsExactly("tie-3", "tie-2");
+        assertThat(secondPage).containsExactly("tie-1");
+    }
+
+    private JobPosting persistJobPosting(String title) {
+        JobPosting jobPosting = JobPosting.builder()
+                .company(testJobPosting.getCompany())
+                .title(title)
+                .jobCategory("IT/개발")
+                .detailedJob("Spring Boot 백엔드 개발")
+                .deadline(LocalDate.now().plusDays(10))
+                .status(JobPostingStatus.ACTIVE)
+                .build();
+        em.persist(jobPosting);
+        return jobPosting;
+    }
+
+    private void persistMatchedApplicant(JobPosting jobPosting, String publicId, String name, float skillScore) {
+        Applicant matched = Applicant.builder()
+                .publicId(publicId)
+                .name(name)
+                .email(publicId + "@test.com")
+                .password("password123!")
+                .phoneNumber("010-0000-0000")
+                .build();
+        em.persist(matched);
+        em.persist(MatchResult.builder().jobPosting(jobPosting).applicant(matched).skillScore(skillScore).build());
+        em.persist(CultureReport.builder().applicant(matched).culturefitStyles(CulturefitStyle.INCLUSIVE_INNOVATOR).build());
+        em.persist(TechnicalSkillReport.builder().applicant(matched).skillTags(List.of("Java")).build());
     }
 }

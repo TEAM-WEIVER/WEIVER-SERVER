@@ -17,7 +17,7 @@ import com.weiver.matching.dto.response.ApplicantListResponseDTO;
 import com.weiver.matching.repository.MatchResultRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
-import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -30,6 +30,8 @@ import java.util.List;
 @Transactional(readOnly = true)
 @RequiredArgsConstructor
 public class MatchResultService {
+
+    private static final int MAX_APPLICANT_PAGE_SIZE = 100;
 
     private final MatchResultRepository matchResultRepository;
     private final ApplicantRepository applicantRepository;
@@ -44,7 +46,9 @@ public class MatchResultService {
     /**
      * 매핑된 구직자 리스트 조회
      * */
-    public ApplicantListPageResponseDTO searchApplicantList(ApplicantSearchCondition condition, Pageable pageable, String publicId) {
+    public ApplicantListPageResponseDTO searchApplicantList(ApplicantSearchCondition condition, int page, int size, String publicId) {
+
+        validatePageRequest(page, size);
 
         boolean isOwner = jobPostingRepository.existsByJdIdAndCompany_PublicId(condition.jdId(), publicId);
 
@@ -53,9 +57,9 @@ public class MatchResultService {
         }
 
         // Tuple/Q타입 매핑은 리포지토리 커스텀 계층에서 처리되어 응답 DTO로 반환된다.
-        Page<ApplicantListResponseDTO> page = matchResultRepository.searchApplicants(condition, pageable);
+        Page<ApplicantListResponseDTO> result = matchResultRepository.searchApplicants(condition, PageRequest.of(page, size));
 
-        return ApplicantListPageResponseDTO.from(page);
+        return ApplicantListPageResponseDTO.from(result);
     }
 
     public ApplicantInfoResponseDTO searchApplicantDetail(Long jdId, String applicantPublicId, String companyPublicId) {
@@ -153,5 +157,13 @@ public class MatchResultService {
         return applicant;
     }
 
+    private void validatePageRequest(int page, int size) {
+        if (page < 0 || size < 1 || size > MAX_APPLICANT_PAGE_SIZE) {
+            throw new BusinessException(
+                    ErrorCode.BAD_REQUEST,
+                    "page는 0 이상, size는 1 이상 " + MAX_APPLICANT_PAGE_SIZE + " 이하여야 합니다."
+            );
+        }
+    }
 
 }

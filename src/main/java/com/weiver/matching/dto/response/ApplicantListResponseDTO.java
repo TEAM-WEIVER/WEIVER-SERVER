@@ -1,8 +1,6 @@
 package com.weiver.matching.dto.response;
 
-import com.weiver.analysis.domain.CultureReport;
-import com.weiver.analysis.domain.TechnicalSkillReport;
-import com.weiver.matching.domain.MatchResult;
+import com.weiver.analysis.type.CulturefitStyle;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
 
@@ -34,17 +32,19 @@ public record ApplicantListResponseDTO(
         @Schema(description = "기술 스택 태그 리스트", example = "[\"React\", \"Java\"]")
         List<String> techStacks
 ) {
-    public static ApplicantListResponseDTO of(MatchResult matchResult, CultureReport cultureReport,
-                                              TechnicalSkillReport technicalSkillReport, String position) {
+    // 목록 쿼리가 엔티티 대신 필요한 컬럼만 조회하므로 컬럼 값으로 응답을 만든다.
+    public static ApplicantListResponseDTO of(String publicId, String profileImageUrl, String applicantName,
+                                              String position, Float skillScore, CulturefitStyle culturefitStyle,
+                                              List<String> cultureTags, List<String> techStacks) {
         return new ApplicantListResponseDTO(
-                matchResult.getApplicant().getPublicId(),
-                matchResult.getApplicant().getPhotoUrl(),
-                matchResult.getApplicant().getName(),
+                publicId,
+                profileImageUrl,
+                applicantName,
                 position,
-                matchResult.getSkillScore(),
-                cultureReport.getCulturefitStyles().getDescription(),
-                cultureReport.getCulturefitTag(), // Hibernate가 파싱 완료한 List 그대로 사용!
-                technicalSkillReport.getSkillTags()   // Hibernate가 파싱 완료한 List 그대로 사용!
+                skillScore,
+                culturefitStyle.getDescription(),
+                cultureTags, // Hibernate가 파싱 완료한 List 그대로 사용!
+                techStacks   // Hibernate가 파싱 완료한 List 그대로 사용!
         );
     }
 }
