@@ -39,11 +39,18 @@ public enum ErrorCode {
     // ===================== APPLICANT =====================
     APPLICANT_NOT_FOUND("APPLICANT_NOT_FOUND", HttpStatus.NOT_FOUND, "존재하지 않는 사용자입니다."),
     APPLICANT_ALREADY_EXISTS("APPLICANT_ALREADY_EXISTS", HttpStatus.CONFLICT, "이미 가입된 사용자입니다."),
+    KAKAO_WITHDRAWAL_UNAVAILABLE("KAKAO_WITHDRAWAL_UNAVAILABLE", HttpStatus.CONFLICT, "현재 카카오가 연결된 계정의 탈퇴를 처리할 수 없습니다."),
     INVALID_PASSWORD("INVALID_PASSWORD", HttpStatus.UNAUTHORIZED, "비밀번호가 올바르지 않습니다."),
     INVALID_CURRENT_PASSWORD("INVALID_CURRENT_PASSWORD", HttpStatus.BAD_REQUEST, "현재 비밀번호가 올바르지 않습니다."),
     INVALID_PASSWORD_REAUTH_TOKEN("INVALID_PASSWORD_REAUTH_TOKEN", HttpStatus.BAD_REQUEST, "비밀번호 재인증이 만료되었거나 유효하지 않습니다."),
     PASSWORD_CONFIRM_NOT_MATCH("PASSWORD_CONFIRM_NOT_MATCH", HttpStatus.BAD_REQUEST, "비밀번호와 비밀번호 확인이 일치하지 않습니다."),
     REQUIRED_AGREEMENT_NOT_ACCEPTED("REQUIRED_AGREEMENT_NOT_ACCEPTED", HttpStatus.BAD_REQUEST, "필수 약관에 동의해야 합니다."),
+    INVALID_KAKAO_OAUTH_TICKET("INVALID_KAKAO_OAUTH_TICKET", HttpStatus.BAD_REQUEST, "카카오 인증이 만료되었거나 유효하지 않습니다."),
+    KAKAO_OAUTH_CANCELLED("KAKAO_OAUTH_CANCELLED", HttpStatus.BAD_REQUEST, "카카오 인증을 취소했습니다."),
+    KAKAO_OAUTH_UNAVAILABLE("KAKAO_OAUTH_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE, "현재 카카오 인증을 사용할 수 없습니다."),
+    KAKAO_PROVIDER_ERROR("KAKAO_PROVIDER_ERROR", HttpStatus.BAD_GATEWAY, "카카오 인증을 완료할 수 없습니다."),
+    KAKAO_ACCOUNT_ALREADY_LINKED("KAKAO_ACCOUNT_ALREADY_LINKED", HttpStatus.CONFLICT, "이미 연결된 카카오 계정입니다."),
+    PASSWORD_ALREADY_CONFIGURED("PASSWORD_ALREADY_CONFIGURED", HttpStatus.CONFLICT, "이미 이메일 비밀번호를 사용하고 있습니다."),
     INVALID_SIGNUP_TOKEN("INVALID_SIGNUP_TOKEN", HttpStatus.BAD_REQUEST, "회원가입 토큰이 유효하지 않거나 만료되었습니다."),
     SIGNUP_NOT_COMPLETED("SIGNUP_NOT_COMPLETED", HttpStatus.FORBIDDEN, "회원가입이 완료되지 않은 계정입니다."),
     PROFILE_DOCUMENT_INCOMPLETE("PROFILE_DOCUMENT_INCOMPLETE", HttpStatus.BAD_REQUEST, "제출에 필요한 서류가 모두 작성되지 않았습니다."),
@@ -60,6 +67,9 @@ public enum ErrorCode {
     EXPERIENCE_NOT_FOUND("EXPERIENCE_NOT_FOUND", HttpStatus.NOT_FOUND, "경력 정보를 찾을 수 없습니다."),
     PORTFOLIO_NOT_FOUND("PORTFOLIO_NOT_FOUND", HttpStatus.NOT_FOUND, "포트폴리오를 찾을 수 없습니다."),
     PORTFOLIO_ALREADY_EXISTS("PORTFOLIO_ALREADY_EXISTS", HttpStatus.CONFLICT, "이미 포트폴리오가 존재합니다."),
+    PORTFOLIO_INVALID_FILE_TYPE("PORTFOLIO_INVALID_FILE_TYPE", HttpStatus.BAD_REQUEST, "포트폴리오 파일은 PDF만 업로드할 수 있습니다."),
+    PORTFOLIO_FILE_TOO_LARGE("PORTFOLIO_FILE_TOO_LARGE", HttpStatus.PAYLOAD_TOO_LARGE, "포트폴리오 파일이 허용된 크기(10MB)를 초과했습니다."),
+    PORTFOLIO_FILE_LOCKED("PORTFOLIO_FILE_LOCKED", HttpStatus.CONFLICT, "프로필 분석이 진행 중이라 포트폴리오 파일을 교체할 수 없습니다."),
 
     // ===================== REPORT =====================
     REPORT_NOT_FOUND("REPORT_NOT_FOUND", HttpStatus.NOT_FOUND, "보고서를 찾을 수 없습니다."),

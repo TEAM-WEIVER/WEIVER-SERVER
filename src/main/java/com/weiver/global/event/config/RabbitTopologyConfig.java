@@ -56,7 +56,6 @@ public class RabbitTopologyConfig {
         interview.question.requested
         interview.transcript.save.requested
         interview.report.requested
-        applicant.profile.changed
      */
     @Bean
     Queue aiQueue(RabbitMqProperties properties) {
@@ -94,17 +93,22 @@ public class RabbitTopologyConfig {
     }
 
     @Bean
-    Binding aiApplicantProfileChangedBinding(Queue aiQueue, TopicExchange domainExchange) {
-        return BindingBuilder.bind(aiQueue).to(domainExchange).with("applicant.profile.changed");
+    Binding springDlqCompletedBinding(Queue springDlq, TopicExchange deadLetterExchange) {
+        return BindingBuilder.bind(springDlq).to(deadLetterExchange).with("#.completed");
     }
 
     @Bean
-    Binding springDlqBinding(Queue springDlq, TopicExchange deadLetterExchange) {
-        return BindingBuilder.bind(springDlq).to(deadLetterExchange).with("#");
+    Binding springDlqGeneratedBinding(Queue springDlq, TopicExchange deadLetterExchange) {
+        return BindingBuilder.bind(springDlq).to(deadLetterExchange).with("#.generated");
     }
 
     @Bean
-    Binding aiDlqBinding(Queue aiDlq, TopicExchange deadLetterExchange) {
-        return BindingBuilder.bind(aiDlq).to(deadLetterExchange).with("#");
+    Binding springDlqTranscriptSavedBinding(Queue springDlq, TopicExchange deadLetterExchange) {
+        return BindingBuilder.bind(springDlq).to(deadLetterExchange).with("interview.transcript.saved");
+    }
+
+    @Bean
+    Binding aiDlqRequestedBinding(Queue aiDlq, TopicExchange deadLetterExchange) {
+        return BindingBuilder.bind(aiDlq).to(deadLetterExchange).with("#.requested");
     }
 }
