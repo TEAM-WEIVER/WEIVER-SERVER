@@ -7,7 +7,10 @@ import com.weiver.global.exception.BusinessException;
 import com.weiver.global.exception.ErrorCode;
 import com.weiver.jobposting.domain.EmailTemplate;
 import com.weiver.jobposting.repository.EmailTemplateRepository;
+import com.weiver.jobposting.repository.JobPostingRepository;
 import com.weiver.matching.domain.MatchResult;
+import com.weiver.matching.dto.request.ApplicantSearchCondition;
+import com.weiver.matching.dto.response.ApplicantListPageResponseDTO;
 import com.weiver.matching.repository.MatchResultRepository;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -16,14 +19,19 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 @ExtendWith(MockitoExtension.class)
 class MatchResultServiceTest {
@@ -39,6 +47,9 @@ class MatchResultServiceTest {
 
     @Mock
     private EmailSender emailSender;
+
+    @Mock
+    private JobPostingRepository jobPostingRepository;
 
     @Test
     @DisplayName("성공: 템플릿의 {{name}} 치환 변수가 지원자 이름으로 정상 치환되어 메일이 발송된다.")
@@ -198,5 +209,59 @@ class MatchResultServiceTest {
         assertThatThrownBy(() -> matchResultService.sendContactEmail(jdId, applicantPublicId, companyPublicId))
                 .isInstanceOf(BusinessException.class)
                 .hasMessage(ErrorCode.EMAIL_NOT_FOUND.defaultMessage);
+    }
+
+    @Test
+    @DisplayName("성공: size가 상한(100)이면 소유 공고 확인 후 같은 page·size로 목록을 조회한다.")
+    void searchApplicantList_Success_WithMaxSize() {
+        // given
+        ApplicantSearchCondition condition = ApplicantSearchCondition.builder().jdId(1L).build();
+        given(jobPostingRepository.existsByJdIdAndCompany_PublicId(1L, "comp-456")).willReturn(true);
+        given(matchResultRepository.searchApplicants(any(ApplicantSearchCondition.class), any(Pageable.class)))
+                .willReturn(Page.empty(PageRequest.of(2, 100)));
+
+        // when
+        ApplicantListPageResponseDTO response = matchResultService.searchApplicantList(condition, 2, 100, "comp-456");
+
+        // then
+        ArgumentCaptor<Pageable> pageableCaptor = ArgumentCaptor.forClass(Pageable.class);
+        verify(matchResultRepository).searchApplicants(eq(condition), pageableCaptor.capture());
+        assertThat(pageableCaptor.getValue()).isEqualTo(PageRequest.of(2, 100));
+        assertThat(response.content()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("실패: page가 음수면 BAD_REQUEST 예외가 발생하고 공고·목록을 조회하지 않는다.")
+    void searchApplicantList_ThrowsBadRequest_WhenPageIsNegative() {
+        // given
+        ApplicantSearchCondition condition = ApplicantSearchCondition.builder().jdId(1L).build();
+
+        // when & then
+        assertThatThrownBy(() -> matchResultService.searchApplicantList(condition, -1, 10, "comp-456"))
+                .isInstanceOf(BusinessException.class)
+                .extracting("code")
+                .isEqualTo(ErrorCode.BAD_REQUEST);
+
+        verifyNoInteractions(jobPostingRepository, matchResultRepository);
+    }
+
+    @Test
+    @DisplayName("실패: size가 1 미만이거나 100을 초과하면 BAD_REQUEST 예외가 발생하고 공고·목록을 조회하지 않는다.")
+    void searchApplicantList_ThrowsBadRequest_WhenSizeIsOutOfRange() {
+        // given
+        ApplicantSearchCondition condition = ApplicantSearchCondition.builder().jdId(1L).build();
+
+        // when & then
+        assertThatThrownBy(() -> matchResultService.searchApplicantList(condition, 0, 0, "comp-456"))
+                .isInstanceOf(BusinessException.class)
+                .extracting("code")
+                .isEqualTo(ErrorCode.BAD_REQUEST);
+
+        assertThatThrownBy(() -> matchResultService.searchApplicantList(condition, 0, 101, "comp-456"))
+                .isInstanceOf(BusinessException.class)
+                .extracting("code")
+                .isEqualTo(ErrorCode.BAD_REQUEST);
+
+        verifyNoInteractions(jobPostingRepository, matchResultRepository);
     }
 }

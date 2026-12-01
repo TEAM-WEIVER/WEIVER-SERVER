@@ -27,7 +27,6 @@ import static com.weiver.applicant.domain.QApplicant.applicant;
 import static com.weiver.analysis.domain.QCultureReport.cultureReport;
 import static com.weiver.analysis.domain.QTechnicalSkillReport.technicalSkillReport;
 import static com.weiver.applicant.domain.QWorkExperience.workExperience;
-import static java.util.Objects.requireNonNull;
 
 @Repository
 @RequiredArgsConstructor
@@ -54,8 +53,18 @@ public class MatchResultRepositoryImpl implements MatchResultRepositoryCustom {
                         )
         );
 
+        // 엔티티 대신 응답에 필요한 컬럼만 조회한다. 지원자 컬럼도 기존 조인에서 함께 가져와 별도 IN 조회를 없앤다.
         List<Tuple> content = queryFactory
-                .select(matchResult, cultureReport, technicalSkillReport, recentPositionSubQuery)
+                .select(
+                        applicant.publicId,
+                        applicant.photoUrl,
+                        applicant.name,
+                        recentPositionSubQuery,
+                        matchResult.skillScore,
+                        cultureReport.culturefitStyles,
+                        cultureReport.culturefitTag,
+                        technicalSkillReport.skillTags
+                )
                 .from(matchResult)
                 .join(matchResult.applicant, applicant)
 
@@ -71,16 +80,21 @@ public class MatchResultRepositoryImpl implements MatchResultRepositoryCustom {
                 )
                 .offset(pageable.getOffset())
                 .limit(pageable.getPageSize())
-                .orderBy(matchResult.skillScore.desc(), matchResult.createTime.desc())
+                // 점수·생성 시각이 같아도 offset 페이징 순서가 흔들리지 않도록 유일 키(match_id)로 끝낸다.
+                .orderBy(matchResult.skillScore.desc(), matchResult.createTime.desc(), matchResult.matchId.desc())
                 .fetch();
 
         // Tuple/Q타입 매핑은 리포지토리 커스텀 계층 안에서만 처리하고, 서비스에는 응답 DTO만 노출한다.
         List<ApplicantListResponseDTO> responseContent = content.stream()
                 .map(tuple -> ApplicantListResponseDTO.of(
-                        requireNonNull(tuple.get(matchResult)),
-                        requireNonNull(tuple.get(cultureReport)),
-                        requireNonNull(tuple.get(technicalSkillReport)),
-                        tuple.get(3, String.class)
+                        tuple.get(applicant.publicId),
+                        tuple.get(applicant.photoUrl),
+                        tuple.get(applicant.name),
+                        tuple.get(recentPositionSubQuery),
+                        tuple.get(matchResult.skillScore),
+                        tuple.get(cultureReport.culturefitStyles),
+                        tuple.get(cultureReport.culturefitTag),
+                        tuple.get(technicalSkillReport.skillTags)
                 ))
                 .toList();
 

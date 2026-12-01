@@ -12,7 +12,6 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
@@ -52,7 +51,7 @@ public class MatchResultController {
             @Parameter(description = "페이지 번호 (0부터 시작)", example = "0")
             @RequestParam(defaultValue = "0") int page,
 
-            @Parameter(description = "페이지당 데이터 개수", example = "10")
+            @Parameter(description = "페이지당 데이터 개수 (1 이상 100 이하)", example = "10")
             @RequestParam(defaultValue = "10") int size,
 
             @AuthenticationPrincipal AuthenticatedPrincipal principal) {
@@ -69,9 +68,7 @@ public class MatchResultController {
                 techStacks
         );
 
-        PageRequest pageable = PageRequest.of(page, size);
-
-        ApplicantListPageResponseDTO response = matchResultService.searchApplicantList(condition, pageable, principal.publicId());
+        ApplicantListPageResponseDTO response = matchResultService.searchApplicantList(condition, page, size, principal.publicId());
 
         return ResponseEntity.ok(ApiResponse.success(response));
     }
