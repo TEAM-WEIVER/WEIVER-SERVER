@@ -72,12 +72,11 @@ class JobPostingSliceIntegrationTest {
         JobPosting latest = persistJob(target, JobPostingStatus.ACTIVE);
         JobPosting draft = persistJob(target, JobPostingStatus.DRAFT);
         persistJob(other, JobPostingStatus.ACTIVE);
-        MatchResult match = persistMatch(latest, "first");
-        persistNotification(target, match, "unread");
-        persistNotification(target, match, "duplicate unread");
-        persistNotification(target, persistMatch(latest, "second"), "second applicant");
-        persistNotification(target, persistMatch(latest, "read"), "already read").markAsRead();
-        persistNotification(target, persistMatch(oldest, "off-page"), "off page");
+        // 스케줄러는 배치마다 공고별 알림 1건에 그 배치의 매칭 건수를 담는다(#225).
+        persistNotification(target, persistMatch(latest, "first"), "first batch", 3);
+        persistNotification(target, persistMatch(latest, "second"), "second batch", 2);
+        persistNotification(target, persistMatch(latest, "read"), "already read", 4).markAsRead();
+        persistNotification(target, persistMatch(oldest, "off-page"), "off page", 1);
         entityManager.flush();
         entityManager.createNativeQuery("UPDATE job_postings SET create_time = :time")
                 .setParameter("time", LocalDateTime.of(2026, 1, 2, 12, 0)).executeUpdate();
@@ -93,7 +92,9 @@ class JobPostingSliceIntegrationTest {
         var first = service.searchJobPostingsList("target", status, 0, 3);
         assertThat(first.content()).extracting(d -> d.jdId())
                 .containsExactly(latest.getJdId(), middle.getJdId(), lower.getJdId());
-        assertThat(first.content()).extracting(d -> d.newApplicantCount()).containsExactly(2L, 0L, 0L);
+        // #225: 새로운 지원자 수 = 읽지 않은 알림의 매칭 건수 합. latest는 3 + 2 = 5다(읽은 알림의 4는 제외).
+        // 알림 건수(COUNT)였다면 2가 되므로 합산 의미를 구분해 검증한다.
+        assertThat(first.content()).extracting(d -> d.newApplicantCount()).containsExactly(5L, 0L, 0L);
         assertThat(first.pageable().hasNext()).isTrue();
         // One bounded content query plus one grouped applicant query, no total count or lazy loads.
         assertThat(statistics.getPrepareStatementCount()).isEqualTo(2);
@@ -209,7 +210,8 @@ class JobPostingSliceIntegrationTest {
     private Notification persistNotification(
             Company company,
             MatchResult matchResult,
-            String message
+            String message,
+            int matchCount
     ) {
         Notification notification = Notification.builder()
                 .company(company)
@@ -217,6 +219,7 @@ class JobPostingSliceIntegrationTest {
                 .jdId(matchResult.getJobPosting().getJdId())
                 .type(NotificationType.RESUME_MATCH_TALENT)
                 .message(message)
+                .matchCount(matchCount)
                 .build();
         entityManager.persist(notification);
         return notification;

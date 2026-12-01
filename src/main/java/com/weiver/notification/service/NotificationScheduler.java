@@ -48,6 +48,8 @@ public class NotificationScheduler {
                         .company(companyRepository.getReferenceById(group.companyId()))
                         .matchId(group.representativeMatchId())
                         .jdId(group.jdId())
+                        // 공고당 매칭은 지원자당 1건(uq_match_result_jd_applicant)이라 int 범위를 넘지 않는다.
+                        .matchCount(Math.toIntExact(group.matchCount()))
                         .type(NotificationType.RESUME_MATCH_TALENT)
                         .message(String.format("[%s] 공고에 %d건의 새로운 매칭이 있습니다.",
                                 group.title(), group.matchCount()))
