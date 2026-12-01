@@ -123,6 +123,20 @@ public class S3Service {
     }
 
     /**
+     * DB 반영 뒤의 정리용 삭제다. 실패해도 예외를 던지지 않는다.
+     * 이미 커밋된 요청을 실패로 응답하지 않기 위함이며, 실패 원인은 {@link #deleteFile(String)}이
+     * ERROR(Sentry)로 기록하므로 여기서는 수동 정리 대상임만 남긴다.
+     */
+    public void deleteFileQuietly(String fileUrl) {
+        try {
+            deleteFile(fileUrl);
+        } catch (RuntimeException e) {
+            // 전체 URL 대신 수동 정리에 필요한 버킷과 객체 키만 남긴다.
+            log.warn("S3 파일 정리 실패, 수동 정리 필요: {}", resolveObjectLocation(fileUrl).orElse(null));
+        }
+    }
+
+    /**
      * 저장된 S3 객체 URL을 버킷과 디코딩된 객체 키로 분해한다.
      * 버킷 판별과 키 추출은 {@link #getPresignedUrl(String)}·{@link #deleteFile(String)}과 같은 방식이다.
      *

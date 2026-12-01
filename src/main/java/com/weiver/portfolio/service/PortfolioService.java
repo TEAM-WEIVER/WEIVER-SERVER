@@ -65,9 +65,16 @@ public class PortfolioService {
             fileKey = s3Service.privateUpload(file, "portfolios");
         }
 
-        Portfolio portfolio = requestDTO.toEntity(applicant, fileSize, fileName, fileType, fileKey);
-
-        portfolioRepository.save(portfolio);
+        try {
+            Portfolio portfolio = requestDTO.toEntity(applicant, fileSize, fileName, fileType, fileKey);
+            portfolioRepository.save(portfolio);
+        } catch (RuntimeException e) {
+            // DB 저장이 실패하면 방금 올린 파일을 지운다. 이 삭제가 실패해도 원래 예외를 그대로 던진다.
+            if (fileKey != null) {
+                s3Service.deleteFileQuietly(fileKey);
+            }
+            throw e;
+        }
     }
 
 
@@ -83,6 +90,10 @@ public class PortfolioService {
 
         String previousFileKey = portfolio.getFileKey();
         boolean fileReplaced = file != null && !file.isEmpty();
+        String newFileKey = null;
+        String fileName = null;
+        Long fileSize = null;
+        String fileType = null;
 
         if (fileReplaced) {
             // 현재 제출 건이 분석 요청 중(REQUESTED)이면 AI 서버가 기존 파일을 내려받기 전에 삭제될 수 있으므로 교체를 막는다.
@@ -92,22 +103,32 @@ public class PortfolioService {
             }
             validatePortfolioFile(file);
 
-            String fileName = file.getOriginalFilename() != null ? file.getOriginalFilename() : "";
-            Long fileSize = file.getSize();
-            String fileType = StringUtils.getFilenameExtension(fileName);
+            fileName = file.getOriginalFilename() != null ? file.getOriginalFilename() : "";
+            fileSize = file.getSize();
+            fileType = StringUtils.getFilenameExtension(fileName);
 
             // 새 파일 업로드는 트랜잭션 경계 밖에서 수행한다.
-            String newFileKey = s3Service.privateUpload(file, "portfolios");
-
-            portfolio.updateFile(newFileKey, fileName, fileType, fileSize);
+            newFileKey = s3Service.privateUpload(file, "portfolios");
         }
 
-        portfolio.updateLinks(requestDTO);
-        portfolioRepository.save(portfolio);
+        try {
+            if (fileReplaced) {
+                portfolio.updateFile(newFileKey, fileName, fileType, fileSize);
+            }
+            portfolio.updateLinks(requestDTO);
+            portfolioRepository.save(portfolio);
+        } catch (RuntimeException e) {
+            // DB 반영이 실패하면 방금 올린 파일만 지운다. 기존 파일은 DB가 계속 가리키므로 남긴다.
+            if (newFileKey != null) {
+                s3Service.deleteFileQuietly(newFileKey);
+            }
+            throw e;
+        }
 
         // DB 반영이 확정된 뒤 기존 파일을 삭제해 롤백 시 원본 파일이 유실되지 않게 한다.
+        // 삭제가 실패해도 수정은 이미 반영됐으므로 성공으로 응답한다.
         if (fileReplaced && StringUtils.hasText(previousFileKey)) {
-            s3Service.deleteFile(previousFileKey);
+            s3Service.deleteFileQuietly(previousFileKey);
         }
     }
 

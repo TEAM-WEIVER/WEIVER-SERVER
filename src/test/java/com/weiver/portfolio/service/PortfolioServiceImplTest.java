@@ -15,9 +15,11 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -31,6 +33,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -307,8 +310,7 @@ class PortfolioServiceImplTest {
         // when & then
         assertErrorCode(() -> portfolioService.updatePortfolio(updateRequest(), file, PUBLIC_ID, 10L),
                 ErrorCode.PORTFOLIO_INVALID_FILE_TYPE);
-        verify(s3Service, never()).privateUpload(any(), anyString());
-        verify(s3Service, never()).deleteFile(anyString());
+        verifyNoInteractions(s3Service);
         verify(portfolioRepository, never()).save(any(Portfolio.class));
         assertThat(portfolio.getFileKey()).isEqualTo(OLD_FILE_URL);
     }
@@ -323,8 +325,7 @@ class PortfolioServiceImplTest {
         // when & then
         assertErrorCode(() -> portfolioService.updatePortfolio(updateRequest(), file, PUBLIC_ID, 10L),
                 ErrorCode.PORTFOLIO_FILE_TOO_LARGE);
-        verify(s3Service, never()).privateUpload(any(), anyString());
-        verify(s3Service, never()).deleteFile(anyString());
+        verifyNoInteractions(s3Service);
     }
 
     // ===================== R5: 분석 중(REQUESTED) 파일 교체 차단 =====================
@@ -339,8 +340,7 @@ class PortfolioServiceImplTest {
         // when & then
         assertErrorCode(() -> portfolioService.updatePortfolio(updateRequest(), file, PUBLIC_ID, 10L),
                 ErrorCode.PORTFOLIO_FILE_LOCKED);
-        verify(s3Service, never()).privateUpload(any(), anyString());
-        verify(s3Service, never()).deleteFile(anyString());
+        verifyNoInteractions(s3Service);
         verify(portfolioRepository, never()).save(any(Portfolio.class));
         assertThat(portfolio.getFileKey()).isEqualTo(OLD_FILE_URL);
         assertThat(portfolio.getUrlGithub()).isNull();
@@ -390,8 +390,42 @@ class PortfolioServiceImplTest {
         assertThat(portfolio.getFileKey()).isEqualTo("https://weiver-private-bucket/portfolios/new.pdf");
         assertThat(portfolio.getFileName()).isEqualTo("new.pdf");
         assertThat(portfolio.getFileType()).isEqualTo("pdf");
-        verify(portfolioRepository).save(portfolio);
-        verify(s3Service).deleteFile(OLD_FILE_URL);
+        InOrder inOrder = inOrder(portfolioRepository, s3Service);
+        inOrder.verify(portfolioRepository).save(portfolio);
+        inOrder.verify(s3Service).deleteFileQuietly(OLD_FILE_URL);
+    }
+
+    @Test
+    @DisplayName("등록: DB 저장이 실패하면 방금 올린 파일을 지우고 원래 예외를 그대로 던진다")
+    void savePortfolio_SaveFails_DeletesUploadedFile() {
+        // given
+        givenApplicant();
+        MultipartFile file = pdfFile("portfolio.pdf", PDF_BYTES);
+        given(s3Service.privateUpload(file, "portfolios")).willReturn("https://bucket/portfolios/new.pdf");
+        DataIntegrityViolationException failure = new DataIntegrityViolationException("duplicate portfolio");
+        given(portfolioRepository.save(any(Portfolio.class))).willThrow(failure);
+
+        // when & then
+        assertThatThrownBy(() -> portfolioService.savePortfolio(linkRequest(), file, PUBLIC_ID)).isSameAs(failure);
+        verify(s3Service).deleteFileQuietly("https://bucket/portfolios/new.pdf");
+    }
+
+    @Test
+    @DisplayName("교체: DB 반영이 실패하면 방금 올린 파일만 지우고 기존 파일은 남긴 채 원래 예외를 던진다")
+    void updatePortfolio_SaveFails_DeletesOnlyNewFile() {
+        // given
+        Portfolio portfolio = givenPortfolio(false);
+        MultipartFile file = pdfFile("new.pdf", PDF_BYTES);
+        given(s3Service.privateUpload(file, "portfolios")).willReturn("https://weiver-private-bucket/portfolios/new.pdf");
+        DataIntegrityViolationException failure = new DataIntegrityViolationException("update failed");
+        given(portfolioRepository.save(portfolio)).willThrow(failure);
+
+        // when & then
+        assertThatThrownBy(() -> portfolioService.updatePortfolio(updateRequest(), file, PUBLIC_ID, 10L))
+                .isSameAs(failure);
+        verify(s3Service).deleteFileQuietly("https://weiver-private-bucket/portfolios/new.pdf");
+        verify(s3Service, never()).deleteFileQuietly(OLD_FILE_URL);
+        verify(s3Service, never()).deleteFile(anyString());
     }
 
     private void givenApplicant() {
