@@ -23,6 +23,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 
+import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -228,6 +229,31 @@ class MatchResultServiceTest {
         verify(matchResultRepository).searchApplicants(eq(condition), pageableCaptor.capture());
         assertThat(pageableCaptor.getValue()).isEqualTo(PageRequest.of(2, 100));
         assertThat(response.content()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("성공: 기술 스택 검색어는 별칭을 표준명으로 바꾸고 공백을 지운 뒤 리포지토리에 넘긴다.")
+    void searchApplicantList_NormalizesTechStacks() {
+        // given
+        ApplicantSearchCondition condition = ApplicantSearchCondition.builder()
+                .jdId(1L)
+                .keyword("홍길동")
+                .techStacks(List.of(" 스프링부트 ", "react", " "))
+                .build();
+        given(jobPostingRepository.existsByJdIdAndCompany_PublicId(1L, "comp-456")).willReturn(true);
+        given(matchResultRepository.searchApplicants(any(ApplicantSearchCondition.class), any(Pageable.class)))
+                .willReturn(Page.empty(PageRequest.of(0, 10)));
+
+        // when
+        matchResultService.searchApplicantList(condition, 0, 10, "comp-456");
+
+        // then
+        ArgumentCaptor<ApplicantSearchCondition> conditionCaptor = ArgumentCaptor.forClass(ApplicantSearchCondition.class);
+        verify(matchResultRepository).searchApplicants(conditionCaptor.capture(), any(Pageable.class));
+        ApplicantSearchCondition captured = conditionCaptor.getValue();
+        assertThat(captured.techStacks()).containsExactly("Spring Boot", "react");
+        assertThat(captured.jdId()).isEqualTo(1L);
+        assertThat(captured.keyword()).isEqualTo("홍길동");
     }
 
     @Test

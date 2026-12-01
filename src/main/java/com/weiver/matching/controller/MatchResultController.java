@@ -29,7 +29,9 @@ public class MatchResultController {
     @Operation(
             summary = "지원자 리스트 조회 (필터링 및 검색)",
             description = "특정 공고에 지원한 지원자 리스트를 스킬핏, 컬처핏, 기술 스택, 이름으로 필터링하여 페이징 조회합니다.<br>" +
-                    "**[참고]** 기술 스택 다중 필터링 시 `techStacks=React&techStacks=Java` 형태로 요청하세요."
+                    "**[참고]** 기술 스택 다중 필터링 시 `techStacks=React&techStacks=Java` 형태로 요청하세요.<br>" +
+                    "기술 스택은 대소문자를 구분하지 않으며, 일부 별칭(예: `스프링부트` → `Spring Boot`)은 표준명으로 바꿔 검색합니다. " +
+                    "앞뒤 공백은 지우고, 공백뿐인 값은 조건에서 제외합니다."
     )
     @GetMapping("/{jdId}/applicants")
     public ResponseEntity<ApiResponse<ApplicantListPageResponseDTO>> searchApplicants(

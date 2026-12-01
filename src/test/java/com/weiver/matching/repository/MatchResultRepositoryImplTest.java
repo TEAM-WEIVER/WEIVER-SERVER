@@ -382,6 +382,102 @@ class MatchResultRepositoryTest {
         assertThat(secondPage).containsExactly("tie-1");
     }
 
+    @Test
+    @DisplayName("기술 스택: 대소문자만 다른 검색어로도 저장된 태그를 찾는다.")
+    void searchApplicants_TechStacks_CaseInsensitive() {
+        ApplicantSearchCondition condition = ApplicantSearchCondition.builder()
+                .jdId(testJobPosting.getJdId())
+                .techStacks(List.of("java", "SPRING BOOT"))
+                .build();
+
+        Page<ApplicantListResponseDTO> result = matchResultRepositoryCustom.searchApplicants(condition, PageRequest.of(0, 10));
+
+        assertThat(result.getContent()).extracting(ApplicantListResponseDTO::publicId).containsExactly("pub-1");
+    }
+
+    @Test
+    @DisplayName("기술 스택: 검색어의 %, _는 LIKE 와일드카드로 동작하지 않는다.")
+    void searchApplicants_TechStacks_EscapesLikeWildcards() {
+        ApplicantSearchCondition percent = ApplicantSearchCondition.builder()
+                .jdId(testJobPosting.getJdId())
+                .techStacks(List.of("%"))
+                .build();
+        ApplicantSearchCondition underscore = ApplicantSearchCondition.builder()
+                .jdId(testJobPosting.getJdId())
+                .techStacks(List.of("Jav_"))
+                .build();
+
+        assertThat(matchResultRepositoryCustom.searchApplicants(percent, PageRequest.of(0, 10)).getContent()).isEmpty();
+        assertThat(matchResultRepositoryCustom.searchApplicants(underscore, PageRequest.of(0, 10)).getContent()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("기술 스택: jsonb 문자열 표기로 바뀌는 \\, \"와 LIKE 이스케이프 문자 !가 든 태그도 대소문자 구분 없이 정확히 찾는다.")
+    void searchApplicants_TechStacks_JsonAndEscapeCharacters() {
+        JobPosting escapeJobPosting = persistJobPosting("이스케이프 검증 공고");
+        Applicant special = Applicant.builder()
+                .publicId("pub-esc")
+                .name("특수문자")
+                .email("esc@test.com")
+                .password("password123!")
+                .phoneNumber("010-7777-8888")
+                .build();
+        em.persist(special);
+        em.persist(MatchResult.builder().jobPosting(escapeJobPosting).applicant(special).skillScore(60f).build());
+        em.persist(CultureReport.builder().applicant(special).culturefitStyles(CulturefitStyle.INCLUSIVE_INNOVATOR).build());
+        em.persist(TechnicalSkillReport.builder().applicant(special).skillTags(List.of("C\\", "a\"b", "x!y")).build());
+        em.flush();
+        em.clear();
+
+        for (String stack : List.of("c\\", "A\"B", "X!Y")) {
+            ApplicantSearchCondition found = ApplicantSearchCondition.builder()
+                    .jdId(escapeJobPosting.getJdId())
+                    .techStacks(List.of(stack))
+                    .build();
+            assertThat(matchResultRepositoryCustom.searchApplicants(found, PageRequest.of(0, 10)).getContent())
+                    .as("검색어 %s", stack)
+                    .extracting(ApplicantListResponseDTO::publicId)
+                    .containsExactly("pub-esc");
+        }
+
+        // 요소 경계(따옴표)를 넘거나 일부만 같은 값은 찾지 않는다.
+        for (String stack : List.of("C", "a", "x!", "!y", "b\", \"x")) {
+            ApplicantSearchCondition notFound = ApplicantSearchCondition.builder()
+                    .jdId(escapeJobPosting.getJdId())
+                    .techStacks(List.of(stack))
+                    .build();
+            assertThat(matchResultRepositoryCustom.searchApplicants(notFound, PageRequest.of(0, 10)).getContent())
+                    .as("검색어 %s", stack)
+                    .isEmpty();
+        }
+    }
+
+    @Test
+    @DisplayName("인덱스: 최근 직무 서브쿼리가 work_experiences (applicant_id, experience_id) 인덱스를 쓸 수 있다.")
+    void workExperienceIndex_UsableByLatestPositionSubQuery() {
+        String indexDef = (String) em.createNativeQuery(
+                        "select indexdef from pg_indexes " +
+                                "where tablename = 'work_experiences' " +
+                                "and indexname = 'idx_work_experiences_applicant_experience'")
+                .getSingleResult();
+        assertThat(indexDef).contains("(applicant_id, experience_id)");
+
+        // 테스트 데이터가 적어 플래너가 seq scan을 고르므로, 인덱스를 쓸 수 있는지만 확인하려고 seq scan을 끈다.
+        em.createNativeQuery("select set_config('enable_seqscan', 'off', true)").getSingleResult();
+        // searchApplicants가 만드는 것과 같은 상관 서브쿼리 형태(지원자 행마다 최근 직무 조회)로 확인한다.
+        @SuppressWarnings("unchecked")
+        List<String> plan = em.createNativeQuery(
+                        "explain select a.applicant_id, (" +
+                                "select we.position from work_experiences we " +
+                                "where we.applicant_id = a.applicant_id and we.experience_id = (" +
+                                "select max(ws.experience_id) from work_experiences ws " +
+                                "where ws.applicant_id = a.applicant_id)) " +
+                                "from applicants a")
+                .getResultList();
+
+        assertThat(String.join("\n", plan)).contains("idx_work_experiences_applicant_experience");
+    }
+
     private JobPosting persistJobPosting(String title) {
         JobPosting jobPosting = JobPosting.builder()
                 .company(testJobPosting.getCompany())

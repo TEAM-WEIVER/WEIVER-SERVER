@@ -32,6 +32,8 @@ import static com.weiver.applicant.domain.QWorkExperience.workExperience;
 @RequiredArgsConstructor
 public class MatchResultRepositoryImpl implements MatchResultRepositoryCustom {
 
+    private static final String LIKE_ESCAPE = "!";
+
     private final JPAQueryFactory queryFactory;
 
     @Override
@@ -156,11 +158,27 @@ public class MatchResultRepositoryImpl implements MatchResultRepositoryCustom {
 
         BooleanExpression expression = null;
         for (String stack : techStacks) {
-            // JSONB 배열 데이터 문자열 스캔 처리
+            // JSONB 배열을 문자열로 바꿔 요소("...")를 대소문자 구분 없이 찾는다.
+            // 소문자 변환은 양쪽 모두 DB의 lower()로 해서 Java와 DB의 대소문자 규칙 차이를 없앤다.
             BooleanExpression likeExpression = Expressions.booleanTemplate(
-                    "CAST({0} AS string) like {1}", technicalSkillReport.skillTags, "%\"" + stack + "\"%");
+                    "lower(CAST({0} AS string)) like lower({1}) escape '" + LIKE_ESCAPE + "'",
+                    technicalSkillReport.skillTags, "%\"" + toJsonElementLikeLiteral(stack) + "\"%");
             expression = (expression == null) ? likeExpression : expression.and(likeExpression);
         }
         return expression;
+    }
+
+    /**
+     * 검색어를 jsonb 문자열 표기(\ → \\, " → \")에 맞춘 뒤
+     * LIKE 특수문자(%, _)가 와일드카드로 동작하지 않게 이스케이프한다.
+     */
+    private static String toJsonElementLikeLiteral(String stack) {
+        String jsonText = stack
+                .replace("\\", "\\\\")
+                .replace("\"", "\\\"");
+        return jsonText
+                .replace(LIKE_ESCAPE, LIKE_ESCAPE + LIKE_ESCAPE)
+                .replace("%", LIKE_ESCAPE + "%")
+                .replace("_", LIKE_ESCAPE + "_");
     }
 }

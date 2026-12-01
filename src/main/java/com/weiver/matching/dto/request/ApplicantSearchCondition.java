@@ -26,4 +26,7 @@ public record ApplicantSearchCondition(
         @Schema(description = "기술 스택 리스트", example = "[\"React\", \"Figma\"]")
         List<String> techStacks
 ) {
+    public ApplicantSearchCondition withTechStacks(List<String> techStacks) {
+        return new ApplicantSearchCondition(jdId, keyword, skillScoreMin, cultureStyle, techStacks);
+    }
 }

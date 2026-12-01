@@ -56,8 +56,13 @@ public class MatchResultService {
             throw new BusinessException(ErrorCode.FORBIDDEN, "해당 채용 공고에 접근할 권한이 없습니다.");
         }
 
+        // 기술 스택 검색어를 AI가 저장한 표준 태그명으로 맞춘다(별칭 해석). 대소문자는 리포지토리 조건이 무시한다.
+        ApplicantSearchCondition normalizedCondition =
+                condition.withTechStacks(TechStackNormalizer.normalize(condition.techStacks()));
+
         // Tuple/Q타입 매핑은 리포지토리 커스텀 계층에서 처리되어 응답 DTO로 반환된다.
-        Page<ApplicantListResponseDTO> result = matchResultRepository.searchApplicants(condition, PageRequest.of(page, size));
+        Page<ApplicantListResponseDTO> result =
+                matchResultRepository.searchApplicants(normalizedCondition, PageRequest.of(page, size));
 
         return ApplicantListPageResponseDTO.from(result);
     }

@@ -14,7 +14,15 @@ import java.time.LocalDate;
 @Builder
 @AllArgsConstructor(access = AccessLevel.PRIVATE)
 @Entity
-@Table(name = "work_experiences")
+// 지원자 목록의 최근 직무 서브쿼리(applicant_id 조건 + MAX(experience_id))용 인덱스.
+// 운영은 배포 전에 docs/sql/applicant-189-index.sql로 같은 이름의 인덱스를 CONCURRENTLY 생성한다.
+@Table(
+        name = "work_experiences",
+        indexes = @Index(
+                name = "idx_work_experiences_applicant_experience",
+                columnList = "applicant_id, experience_id"
+        )
+)
 public class WorkExperience extends BaseTimeEntity {
 
     @Id
