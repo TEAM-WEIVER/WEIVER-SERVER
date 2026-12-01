@@ -22,6 +22,9 @@ server:
   port: 8080
 
 weiver:
+  matching:
+    # 매칭 교체의 advisory lock 대기만 제한한다. 초과 시 롤백하고 기존 리스너 정책으로 DLQ에 보낸다.
+    lock-timeout-ms: ${MATCHING_LOCK_TIMEOUT_MS:5000}
   applicant-analysis:
     # 지원자 분석 요청의 마감 시간. 제출 건의 deadline_at = requested_at + 이 값이다(시간 초과 처리는 #207).
     deadline: 30m
