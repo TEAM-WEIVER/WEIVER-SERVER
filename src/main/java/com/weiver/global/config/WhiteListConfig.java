@@ -10,6 +10,7 @@ public class WhiteListConfig {
 
     public static final String KAKAO_AUTH_PATH = "/api/auth/applicants/kakao";
     public static final String KAKAO_CALLBACK_PATH = KAKAO_AUTH_PATH + "/callback";
+    public static final String KAKAO_UNLINK_WEBHOOK_PATH = KAKAO_AUTH_PATH + "/unlink/webhook";
 
     // 공개 카카오 POST는 JWT 없이 접근하되 CSRF 검증은 유지한다.
     public static List<String> kakaoPublicPostPaths() {

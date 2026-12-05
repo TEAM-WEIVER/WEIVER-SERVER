@@ -19,6 +19,10 @@ public interface ApplicantRepository extends JpaRepository<Applicant, Long> {
     Optional<Applicant> findByPublicIdAndDeletedFalse(String publicId);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT a FROM Applicant a WHERE a.email = :email AND a.deleted = false")
+    Optional<Applicant> findByEmailAndDeletedFalseForUpdate(@Param("email") String email);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT a FROM Applicant a WHERE a.publicId = :publicId AND a.deleted = false")
     Optional<Applicant> findByPublicIdAndDeletedFalseForUpdate(@Param("publicId") String publicId);
 

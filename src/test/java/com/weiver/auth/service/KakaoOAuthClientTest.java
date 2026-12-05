@@ -31,6 +31,8 @@ class KakaoOAuthClientTest {
 
     private static final URI CALLBACK = URI.create("https://api.weiverai.com/api/auth/applicants/kakao/callback");
     private static final URI FRONTEND_RETURN = URI.create("https://weiverai.com/auth/kakao/return");
+    private static final String UNLINK = "https://kapi.kakao.com/v1/user/unlink";
+    private static final long KAKAO_USER_ID = 123456789L;
 
     private MockRestServiceServer server;
     private KakaoOAuthClient client;
@@ -39,7 +41,8 @@ class KakaoOAuthClientTest {
     void setUp() {
         var builder = RestClient.builder();
         server = MockRestServiceServer.bindTo(builder).build();
-        client = new KakaoOAuthClient(new KakaoOAuthProperties("mock-client", "mock-secret", CALLBACK, FRONTEND_RETURN, null),
+        client = new KakaoOAuthClient(new KakaoOAuthProperties("mock-client", "mock-secret", CALLBACK, FRONTEND_RETURN, null,
+                "1234", "mock-admin-key", "mock-primary-key"),
                 builder.build());
     }
 
@@ -90,6 +93,73 @@ class KakaoOAuthClientTest {
                 .isInstanceOfSatisfying(BusinessException.class, error -> {
                     assertThat(error.getCode()).isEqualTo(ErrorCode.KAKAO_PROVIDER_ERROR);
                     assertThat(error.getMessage()).doesNotContain("mock-code", "mock-secret");
+                    assertThat(error.getCause()).isNull();
+                });
+        server.verify();
+    }
+
+    @Test
+    void unlinkUsesAppAdminKeyAndExactTarget() {
+        var form = new org.springframework.util.LinkedMultiValueMap<String, String>();
+        form.add("target_id_type", "user_id");
+        form.add("target_id", "123456789");
+        server.expect(requestTo(UNLINK))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(header(HttpHeaders.AUTHORIZATION, "KakaoAK mock-admin-key"))
+                .andExpect(header(HttpHeaders.CONTENT_TYPE, "application/x-www-form-urlencoded;charset=UTF-8"))
+                .andExpect(content().formData(form))
+                .andRespond(withSuccess("{\"id\":123456789}", MediaType.APPLICATION_JSON));
+
+        client.unlink(KAKAO_USER_ID);
+        server.verify();
+    }
+
+    @Test
+    void alreadyDisconnectedUserCanFinishUnlinkAfterPartialFailure() {
+        server.expect(requestTo(UNLINK))
+                .andRespond(withStatus(HttpStatus.BAD_REQUEST)
+                        .contentType(MediaType.APPLICATION_JSON).body("{\"code\":-101,\"msg\":\"NotRegisteredUserException\"}"));
+
+        client.unlink(KAKAO_USER_ID);
+        server.verify();
+    }
+
+    @Test
+    void delayedWebhookCanDistinguishTheCurrentConnection() {
+        server.expect(queryParam("target_id_type", "user_id"))
+                .andExpect(queryParam("target_id", "123456789"))
+                .andExpect(requestToUriTemplate("https://kapi.kakao.com/v2/user/me?target_id_type=user_id&target_id=123456789&property_keys={keys}",
+                        "[\"has_signed_up\"]"))
+                .andExpect(method(HttpMethod.GET))
+                .andExpect(header(HttpHeaders.AUTHORIZATION, "KakaoAK mock-admin-key"))
+                .andExpect(header(HttpHeaders.CONTENT_TYPE, "application/x-www-form-urlencoded;charset=UTF-8"))
+                .andRespond(withSuccess("{\"id\":123456789}", MediaType.APPLICATION_JSON));
+
+        assertThat(client.isConnected(KAKAO_USER_ID)).isTrue();
+        server.verify();
+    }
+
+    @Test
+    void documentedUnregisteredResponseMeansNoCurrentConnection() {
+        server.expect(queryParam("target_id", "123456789"))
+                .andRespond(withStatus(HttpStatus.BAD_REQUEST)
+                        .contentType(MediaType.APPLICATION_JSON).body("{\"code\":-101}"));
+
+        assertThat(client.isConnected(KAKAO_USER_ID)).isFalse();
+        server.verify();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"code\":-103}", "{\"id\":987654321}", "{\"msg\":\"mock-primary-key\"}", "malformed"})
+    void unknownProviderResponseCannotAuthorizeLocalUnlink(String response) {
+        server.expect(queryParam("target_id", "123456789"))
+                .andRespond(withStatus(response.startsWith("{\"id\"") ? HttpStatus.OK : HttpStatus.BAD_REQUEST)
+                        .contentType(MediaType.APPLICATION_JSON).body(response));
+
+        assertThatThrownBy(() -> client.isConnected(KAKAO_USER_ID))
+                .isInstanceOfSatisfying(BusinessException.class, error -> {
+                    assertThat(error.getCode()).isEqualTo(ErrorCode.KAKAO_PROVIDER_ERROR);
+                    assertThat(error.getMessage()).doesNotContain(response);
                     assertThat(error.getCause()).isNull();
                 });
         server.verify();

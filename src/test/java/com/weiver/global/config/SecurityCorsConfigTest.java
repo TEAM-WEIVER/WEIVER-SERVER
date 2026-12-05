@@ -1,6 +1,7 @@
 package com.weiver.global.config;
 
 import com.weiver.auth.controller.ApplicantAuthController;
+import com.weiver.auth.service.ApplicantAccountRemovalService;
 import com.weiver.auth.service.ApplicantAuthService;
 import com.weiver.global.security.cookie.CookieProvider;
 import com.weiver.global.security.csrf.CsrfCookieFilter;
@@ -47,6 +48,9 @@ class SecurityCorsConfigTest {
 
     @MockitoBean
     private ApplicantAuthService applicantAuthService;
+
+    @MockitoBean
+    private ApplicantAccountRemovalService accountRemovalService;
 
     @MockitoBean
     private CookieProvider cookieProvider;
