@@ -1,0 +1,69 @@
+package com.weiver.jobposting.controller;
+
+import com.weiver.global.common.ApiResponse;
+import com.weiver.global.common.UserRole;
+import com.weiver.global.exception.BusinessException;
+import com.weiver.global.exception.ErrorCode;
+import com.weiver.global.security.principal.AuthenticatedPrincipal;
+import com.weiver.jobposting.dto.request.ApplicantJobPostingRequestDTO;
+import com.weiver.jobposting.dto.response.ApplicantJobPostingCreatedResponseDTO;
+import com.weiver.jobposting.dto.response.ApplicantJobPostingResponseDTO;
+import com.weiver.jobposting.service.ApplicantJobPostingService;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.*;
+
+import java.net.URI;
+import java.util.List;
+
+@Tag(name = "구직자 지원 공고 API")
+@RestController
+@RequestMapping("/api/job-postings")
+@RequiredArgsConstructor
+public class ApplicantJobPostingController {
+
+    static final String PUBLIC_ID_PATTERN =
+            "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
+
+    private final ApplicantJobPostingService service;
+
+    @Operation(summary = "지원 공고 등록")
+    @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<ApiResponse<ApplicantJobPostingCreatedResponseDTO>> create(
+            @AuthenticationPrincipal AuthenticatedPrincipal principal,
+            @RequestBody @Valid ApplicantJobPostingRequestDTO request) {
+        ApplicantJobPostingCreatedResponseDTO response = service.create(requireApplicant(principal), request);
+        return ResponseEntity.created(URI.create("/api/job-postings/" + response.postingPublicId()))
+                .body(ApiResponse.created(response, "지원 공고가 등록되었습니다."));
+    }
+
+    @Operation(summary = "내 지원 공고 목록")
+    @GetMapping
+    public ResponseEntity<ApiResponse<List<ApplicantJobPostingResponseDTO>>> list(
+            @AuthenticationPrincipal AuthenticatedPrincipal principal) {
+        return ResponseEntity.ok(ApiResponse.success(service.list(requireApplicant(principal))));
+    }
+
+    @Operation(summary = "내 지원 공고 상세")
+    @GetMapping("/{postingPublicId:" + PUBLIC_ID_PATTERN + "}")
+    public ResponseEntity<ApiResponse<ApplicantJobPostingResponseDTO>> detail(
+            @AuthenticationPrincipal AuthenticatedPrincipal principal,
+            @PathVariable String postingPublicId) {
+        return ResponseEntity.ok(ApiResponse.success(service.detail(requireApplicant(principal), postingPublicId)));
+    }
+
+    private String requireApplicant(AuthenticatedPrincipal principal) {
+        if (principal == null) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        }
+        if (principal.role() != UserRole.APPLICANT) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
+        return principal.publicId();
+    }
+}

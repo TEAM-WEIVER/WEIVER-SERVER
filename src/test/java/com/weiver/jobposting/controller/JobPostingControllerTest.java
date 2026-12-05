@@ -99,7 +99,7 @@ class JobPostingControllerTest {
         );
 
         // when & then
-        mockMvc.perform(multipart("/api/job-postings")
+        mockMvc.perform(multipart("/api/companies/job-postings")
                         .file(requestDtoPart)
                         .file(imagePart)
                         .param("isTemp", "false")

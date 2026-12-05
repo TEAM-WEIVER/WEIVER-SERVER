@@ -24,7 +24,6 @@ import org.springframework.web.multipart.MultipartFile;
 
 @Tag(name = "기업 채용 공고 API", description = "기업의 채용 공고 생성, 수정, 리스트 및 상세 조회 API")
 @RestController
-@RequestMapping("/api/job-postings")
 @RequiredArgsConstructor
 public class JobPostingController {
 
@@ -38,7 +37,7 @@ public class JobPostingController {
                     "2. `emailBannerImage`: 이미지 파일 객체 전송 (선택 사항)<br>" +
                     "3. `isTemp`: 임시저장 여부 (기본값: false)"
     )
-    @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PostMapping(value = "/api/companies/job-postings", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<ApiResponse<Void>> saveJobPosting(
             @Parameter(description = "채용 공고 및 이메일 템플릿 정보 (JSON)")
             @RequestPart(value = "requestDTO") @Valid JobPostingRequestDTO requestDTO,
@@ -65,7 +64,7 @@ public class JobPostingController {
                     "- 새 이미지 변경: `isEmailBannerDeleted: false` + 새 파일 전송<br>" +
                     "- 기존 이미지 삭제: `isEmailBannerDeleted: true` + 파일 미전송"
     )
-    @PutMapping(value = "/{jdId}", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PutMapping(value = "/api/job-postings/{jdId}", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<ApiResponse<Void>> updateJobPosting(
             @Parameter(
                     description = "수정할 공고 정보 (JSON, isEmailBannerDeleted 플래그 포함 필수)",
@@ -94,7 +93,7 @@ public class JobPostingController {
             description = "단일 채용 공고의 상세 정보와 이메일 템플릿 정보를 조회합니다." +
                     "기업 대시보드의 공고리스트에서 수정 버튼을 눌렀을 때, 해당 공고의 상세 정보를 조회하는 API입니다.<br>"
     )
-    @GetMapping("/{jdId}")
+    @GetMapping("/api/job-postings/{jdId:(?!" + ApplicantJobPostingController.PUBLIC_ID_PATTERN + "$).+}")
     public ResponseEntity<ApiResponse<JobPostingResponseDTO>> getJobPosting(
             @AuthenticationPrincipal @Parameter(hidden = true) AuthenticatedPrincipal principal,
             @Parameter(description = "조회할 공고의 고유 ID", example = "1")
@@ -107,7 +106,7 @@ public class JobPostingController {
     }
 
     @Operation(summary = "공고 삭제", description = "채용 공고를 삭제합니다. 삭제된 공고는 복구할 수 없습니다.")
-    @DeleteMapping("/{jdId}")
+    @DeleteMapping("/api/job-postings/{jdId}")
     public ResponseEntity<ApiResponse<Void>> deleteJobPosting(
             @AuthenticationPrincipal @Parameter(hidden = true) AuthenticatedPrincipal principal,
             @Parameter(description = "삭제할 공고의 고유 ID", example = "1")
