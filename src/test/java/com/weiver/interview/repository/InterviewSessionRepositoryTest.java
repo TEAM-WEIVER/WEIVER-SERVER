@@ -3,6 +3,8 @@ package com.weiver.interview.repository;
 import com.weiver.applicant.domain.Applicant;
 import com.weiver.applicant.repository.ApplicantRepository;
 import com.weiver.interview.domain.InterviewSession;
+import com.weiver.jobposting.domain.ApplicantJobPosting;
+import com.weiver.jobposting.repository.ApplicantJobPostingRepository;
 import com.weiver.interview.type.InterviewSessionStatus;
 import com.querydsl.jpa.impl.JPAQueryFactory;
 import jakarta.persistence.EntityManager;
@@ -16,12 +18,14 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.jpa.repository.config.EnableJpaAuditing;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -51,6 +55,87 @@ class InterviewSessionRepositoryTest {
 
     @Autowired
     private ApplicantRepository applicantRepository;
+
+    @Autowired
+    private ApplicantJobPostingRepository postingRepository;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private EntityManager entityManager;
+
+    @Test
+    @DisplayName("V1: 세션에 job_posting_id를 저장하고 공고별 목록은 시작 시각 내림차순(동률이면 interview_id 내림차순)이다")
+    void findAllByJobPosting_FiltersByPostingAndOrdersByStartTime() {
+        // given
+        Applicant applicant = applicantRepository.save(Applicant.builder().email("posting-session@weiver.com").build());
+        ApplicantJobPosting postingA = postingRepository.save(posting(applicant, "회사 A"));
+        ApplicantJobPosting postingB = postingRepository.save(posting(applicant, "회사 B"));
+        InterviewSession aOld = interviewSessionRepository.save(postingSession(applicant, postingA));
+        InterviewSession aTieFirst = interviewSessionRepository.save(postingSession(applicant, postingA));
+        InterviewSession aTieSecond = interviewSessionRepository.save(postingSession(applicant, postingA));
+        InterviewSession b = interviewSessionRepository.save(postingSession(applicant, postingB));
+        // 공고 없는 기존 세션: job_posting_id가 NULL이다
+        InterviewSession legacy = interviewSessionRepository.save(session(applicant, InterviewSessionStatus.REPORT_COMPLETED,
+                null, null, null));
+        entityManager.flush();
+        setCreateTime(aOld, BASE);
+        setCreateTime(aTieFirst, BASE.plusHours(1));
+        setCreateTime(aTieSecond, BASE.plusHours(1));
+        setCreateTime(b, BASE.plusHours(2));
+        setCreateTime(legacy, BASE.plusHours(3));
+        entityManager.clear();
+
+        // when
+        List<InterviewSession> listA = interviewSessionRepository.findAllByJobPostingOrderByCreateTimeDescInterviewIdDesc(postingA);
+        List<InterviewSession> listB = interviewSessionRepository.findAllByJobPostingOrderByCreateTimeDescInterviewIdDesc(postingB);
+
+        // then
+        assertThat(listA).extracting(InterviewSession::getInterviewId)
+                .containsExactly(aTieSecond.getInterviewId(), aTieFirst.getInterviewId(), aOld.getInterviewId());
+        assertThat(listB).extracting(InterviewSession::getInterviewId).containsExactly(b.getInterviewId());
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT job_posting_id FROM interview_sessions WHERE interview_id = ?", Long.class, aOld.getInterviewId()))
+                .isEqualTo(postingA.getJobPostingId());
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT job_posting_id FROM interview_sessions WHERE interview_id = ?", Long.class, legacy.getInterviewId()))
+                .isNull();
+        assertThat(listA).extracting(InterviewSession::getInterviewId).doesNotContain(legacy.getInterviewId());
+        assertThat(listB).extracting(InterviewSession::getInterviewId).doesNotContain(legacy.getInterviewId());
+    }
+
+    @Test
+    @DisplayName("V1: 세션 상세는 세션 UUID와 지원자 publicId가 모두 맞을 때만 조회된다")
+    void findByInterviewSessionIdAndApplicantPublicId_RequiresOwner() {
+        // given
+        Applicant owner = applicantRepository.save(Applicant.builder().email("owner-session@weiver.com").build());
+        Applicant other = applicantRepository.save(Applicant.builder().email("other-session@weiver.com").build());
+        ApplicantJobPosting posting = postingRepository.save(posting(owner, "회사 A"));
+        InterviewSession session = interviewSessionRepository.save(postingSession(owner, posting));
+        entityManager.flush();
+        entityManager.clear();
+
+        // when & then
+        assertThat(interviewSessionRepository.findByInterviewSessionIdAndApplicant_PublicId(
+                session.getInterviewSessionId(), owner.getPublicId()))
+                .hasValueSatisfying(found -> assertThat(found.getJobPosting().getPublicId()).isEqualTo(posting.getPublicId()));
+        assertThat(interviewSessionRepository.findByInterviewSessionIdAndApplicant_PublicId(
+                session.getInterviewSessionId(), other.getPublicId())).isEmpty();
+    }
+
+    @Test
+    @DisplayName("V1: 공고별 목록 인덱스 idx_interview_sessions_job_posting_created가 (job_posting_id, create_time)으로 생성된다")
+    void postingCreatedIndex_IsCreated() {
+        // when
+        List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+                "SELECT indexdef FROM pg_indexes WHERE tablename = 'interview_sessions' AND indexname = ?",
+                "idx_interview_sessions_job_posting_created");
+
+        // then
+        assertThat(rows).hasSize(1);
+        assertThat(rows.get(0).get("indexdef").toString()).contains("(job_posting_id, create_time)");
+    }
 
     @Test
     @DisplayName("면접 대기 집계: 상태별로 세고, 상태마다 해당 요청 시각 컬럼의 가장 이른 값을 찾으며 null은 건너뛴다")
@@ -111,6 +196,29 @@ class InterviewSessionRepositoryTest {
                 .isZero();
         assertThat(interviewSessionRepository.findOldestReportRequestedAt(InterviewSessionStatus.REPORT_REQUESTED))
                 .isEmpty();
+    }
+
+    private ApplicantJobPosting posting(Applicant applicant, String companyName) {
+        return ApplicantJobPosting.builder()
+                .applicant(applicant)
+                .companyName(companyName)
+                .positionName("백엔드")
+                .description("공고 내용")
+                .build();
+    }
+
+    private InterviewSession postingSession(Applicant applicant, ApplicantJobPosting posting) {
+        return InterviewSession.builder()
+                .applicant(applicant)
+                .jobPosting(posting)
+                .quarter("2026Q4")
+                .sessionStatus(InterviewSessionStatus.WAITING_FOR_QUESTION)
+                .build();
+    }
+
+    private void setCreateTime(InterviewSession session, LocalDateTime createTime) {
+        jdbcTemplate.update("UPDATE interview_sessions SET create_time = ? WHERE interview_id = ?",
+                createTime, session.getInterviewId());
     }
 
     private InterviewSession session(

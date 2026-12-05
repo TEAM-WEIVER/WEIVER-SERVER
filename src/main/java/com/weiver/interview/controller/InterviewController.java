@@ -1,14 +1,17 @@
 package com.weiver.interview.controller;
 
 import com.weiver.global.common.ApiResponse;
+import com.weiver.global.common.UserRole;
 import com.weiver.global.exception.BusinessException;
 import com.weiver.global.exception.ErrorCode;
 import com.weiver.global.security.principal.AuthenticatedPrincipal;
 import com.weiver.interview.dto.response.InterviewAnalysisSubmitResponse;
 import com.weiver.interview.dto.response.InterviewAnswerAudioResponseDTO;
 import com.weiver.interview.dto.response.InterviewRemainingResponse;
+import com.weiver.interview.dto.response.InterviewSessionDetailResponseDTO;
 import com.weiver.interview.service.InterviewAnswerVoiceService;
 import com.weiver.interview.service.InterviewFlowService;
+import com.weiver.interview.service.InterviewHistoryService;
 import com.weiver.interview.service.InterviewSessionService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -37,6 +40,7 @@ public class InterviewController {
     private final InterviewSessionService interviewSessionService;
     private final InterviewFlowService interviewFlowService;
     private final InterviewAnswerVoiceService interviewAnswerVoiceService;
+    private final InterviewHistoryService interviewHistoryService;
 
     @Operation(summary = "AI 면접 잔여 횟수 · 재지원 D-day 조회", description = "로그인 구직자의 면접 진행 가능 여부와 재지원 D-day를 반환한다. 면접은 총 1회이며 완료 후 31일 뒤 재지원할 수 있다.")
     @GetMapping("/remaining")
@@ -103,6 +107,30 @@ public class InterviewController {
 
         InterviewAnswerAudioResponseDTO response = interviewAnswerVoiceService.submitAudioAnswer(
                 interviewSessionId, principal.publicId(), questionCode, sequence, file);
+        return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @Operation(
+            summary = "면접 세션 상세·리포트 조회",
+            description = "내 면접 세션의 상태 원문과 시작 공고, 상세 리포트를 돌려준다.\n\n"
+                    + "- `posting_public_id`: 공고 연결 이전에 만든 세션은 null\n"
+                    + "- `report`: 이 세션의 상세 리포트가 저장돼 있을 때만 `{skill_analysis, culture_analysis}`, 없으면 null\n"
+                    + "- 401 `UNAUTHORIZED` / 403 `FORBIDDEN`(구직자 아님) / 404 `INTERVIEW_SESSION_NOT_FOUND`(없거나 타인 세션)"
+    )
+    @GetMapping("/{interviewSessionId}")
+    public ResponseEntity<ApiResponse<InterviewSessionDetailResponseDTO>> getInterviewSession(
+            @Parameter(description = "면접 세션 ID(UUID)") @PathVariable UUID interviewSessionId,
+            @AuthenticationPrincipal @Parameter(hidden = true) AuthenticatedPrincipal principal
+    ) {
+        if (principal == null) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        }
+        if (principal.role() != UserRole.APPLICANT) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
+
+        InterviewSessionDetailResponseDTO response =
+                interviewHistoryService.getDetail(principal.publicId(), interviewSessionId);
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 }

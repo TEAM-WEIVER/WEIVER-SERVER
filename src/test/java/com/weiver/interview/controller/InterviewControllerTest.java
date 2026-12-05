@@ -10,6 +10,9 @@ import com.weiver.global.exception.ErrorCode;
 import com.weiver.interview.dto.response.InterviewAnalysisSubmitResponse;
 import com.weiver.interview.dto.response.InterviewAnswerAudioResponseDTO;
 import com.weiver.interview.dto.response.InterviewRemainingResponse;
+import com.weiver.interview.dto.response.InterviewSessionDetailResponseDTO;
+import com.weiver.interview.dto.response.InterviewSessionReportResponseDTO;
+import com.weiver.interview.service.InterviewHistoryService;
 import com.weiver.interview.service.InterviewAnswerVoiceService;
 import com.weiver.interview.service.InterviewFlowService;
 import com.weiver.interview.service.InterviewSessionService;
@@ -32,6 +35,7 @@ import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -60,6 +64,8 @@ class InterviewControllerTest {
     private InterviewFlowService interviewFlowService;
     @MockitoBean
     private InterviewAnswerVoiceService interviewAnswerVoiceService;
+    @MockitoBean
+    private InterviewHistoryService interviewHistoryService;
 
     @MockitoBean
     private JwtTokenProvider jwtTokenProvider;
@@ -82,6 +88,84 @@ class InterviewControllerTest {
     @AfterEach
     void tearDown() {
         SecurityContextHolder.clearContext();
+    }
+
+    private RequestPostProcessor companyAuth(String publicId) {
+        return request -> {
+            AuthenticatedPrincipal principal = new AuthenticatedPrincipal(publicId, UserRole.COMPANY);
+            SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
+                    principal, null, List.of(new SimpleGrantedAuthority("ROLE_COMPANY"))));
+            return request;
+        };
+    }
+
+    @Test
+    @DisplayName("V4: 세션 상세 조회 성공 시 200과 세션 ID·공고 ID·상태 원문·시작 시각·리포트를 snake_case로 반환한다")
+    void getInterviewSession_Success() throws Exception {
+        // given
+        String publicId = "applicant-public-id";
+        UUID sessionId = UUID.randomUUID();
+        given(interviewHistoryService.getDetail(publicId, sessionId)).willReturn(new InterviewSessionDetailResponseDTO(
+                sessionId, "0f8fad5b-d9cb-469f-a165-70867728950e", "REPORT_COMPLETED",
+                LocalDateTime.of(2026, 12, 6, 10, 0),
+                new InterviewSessionReportResponseDTO(Map.of("overall_score", 81), Map.of("culture_axis_scores", Map.of()))));
+
+        // when, then
+        mockMvc.perform(get("/api/interviews/{interviewSessionId}", sessionId).with(customAuth(publicId)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("success"))
+                .andExpect(jsonPath("$.data.interview_session_id").value(sessionId.toString()))
+                .andExpect(jsonPath("$.data.posting_public_id").value("0f8fad5b-d9cb-469f-a165-70867728950e"))
+                .andExpect(jsonPath("$.data.status").value("REPORT_COMPLETED"))
+                .andExpect(jsonPath("$.data.started_at").value("2026-12-06T10:00:00"))
+                .andExpect(jsonPath("$.data.report.skill_analysis.overall_score").value(81))
+                .andExpect(jsonPath("$.data.report.culture_analysis").exists())
+                .andExpect(jsonPath("$.data.transcript").doesNotExist());
+    }
+
+    @Test
+    @DisplayName("V4: 리포트가 없고 공고 없는 기존 세션이면 report와 posting_public_id가 null이다")
+    void getInterviewSession_NullReportAndPosting() throws Exception {
+        // given
+        String publicId = "applicant-public-id";
+        UUID sessionId = UUID.randomUUID();
+        given(interviewHistoryService.getDetail(publicId, sessionId)).willReturn(new InterviewSessionDetailResponseDTO(
+                sessionId, null, "FINISHED", LocalDateTime.of(2026, 12, 6, 10, 0), null));
+
+        // when, then
+        mockMvc.perform(get("/api/interviews/{interviewSessionId}", sessionId).with(customAuth(publicId)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.posting_public_id").isEmpty())
+                .andExpect(jsonPath("$.data.report").isEmpty());
+    }
+
+    @Test
+    @DisplayName("V4: 세션 상세는 비인증 401 UNAUTHORIZED, 기업 계정 403 FORBIDDEN이고 서비스를 부르지 않는다")
+    void getInterviewSession_RejectsUnauthenticatedAndCompany() throws Exception {
+        UUID sessionId = UUID.randomUUID();
+
+        mockMvc.perform(get("/api/interviews/{interviewSessionId}", sessionId))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.errorCode").value("UNAUTHORIZED"));
+        mockMvc.perform(get("/api/interviews/{interviewSessionId}", sessionId).with(companyAuth("company-public-id")))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("FORBIDDEN"));
+        verifyNoInteractions(interviewHistoryService);
+    }
+
+    @Test
+    @DisplayName("V4: 없거나 타인의 세션이면 404 INTERVIEW_SESSION_NOT_FOUND다")
+    void getInterviewSession_NotFound() throws Exception {
+        // given
+        String publicId = "applicant-public-id";
+        UUID sessionId = UUID.randomUUID();
+        given(interviewHistoryService.getDetail(publicId, sessionId))
+                .willThrow(new BusinessException(ErrorCode.INTERVIEW_SESSION_NOT_FOUND));
+
+        // when, then
+        mockMvc.perform(get("/api/interviews/{interviewSessionId}", sessionId).with(customAuth(publicId)))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("INTERVIEW_SESSION_NOT_FOUND"));
     }
 
     @Test
