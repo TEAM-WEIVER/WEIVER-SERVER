@@ -27,6 +27,7 @@ import com.weiver.portfolio.service.ApplicationPortfolioService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.config.YamlPropertiesFactoryBean;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.autoconfigure.domain.EntityScan;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -38,6 +39,8 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 import org.springframework.http.*;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.testcontainers.containers.PostgreSQLContainer;
 
@@ -52,6 +55,7 @@ import java.util.concurrent.TimeUnit;
 import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.core.io.ByteArrayResource;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.util.LinkedMultiValueMap;
@@ -67,9 +71,6 @@ import static org.assertj.core.api.Assertions.assertThat;
         properties = {
                 "spring.config.location=optional:classpath:/application-portfolio-http-test.yaml",
                 "spring.jpa.hibernate.ddl-auto=create-drop",
-                "spring.servlet.multipart.max-file-size=10MB",
-                "spring.servlet.multipart.max-request-size=11MB",
-                "server.tomcat.max-swallow-size=-1",
                 "spring.jpa.open-in-view=false",
                 "spring.flyway.enabled=false",
                 "spring.cloud.aws.s3.enabled=false",
@@ -85,6 +86,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ApplicationPortfolioHttpTest {
 
     private static final String POSTINGS = "/api/job-postings";
+
+    @DynamicPropertySource
+    static void copyMultipartLimits(DynamicPropertyRegistry registry) {
+        var config = new YamlPropertiesFactoryBean();
+        config.setResources(new ClassPathResource("application.yaml"));
+        var limits = config.getObject();
+        registry.add("spring.servlet.multipart.max-file-size",
+                () -> limits.getProperty("spring.servlet.multipart.max-file-size"));
+        registry.add("spring.servlet.multipart.max-request-size",
+                () -> limits.getProperty("spring.servlet.multipart.max-request-size"));
+        registry.add("server.tomcat.max-swallow-size",
+                () -> limits.getProperty("server.tomcat.max-swallow-size"));
+    }
 
     @TestComponent
     @Configuration(proxyBeanMethods = false)
@@ -205,6 +219,15 @@ class ApplicationPortfolioHttpTest {
         JsonNode file = get(auth, posting).getBody().path("data");
         assertThat(file.path("fileSize").asLong()).isEqualTo(10 * 1024 * 1024);
         assertThat(file.path("fileType").asText()).isEqualTo("application/pdf");
+    }
+
+    @Test
+    @DisplayName("배포와 같은 Tomcat 설정에서 multipart 전체 요청 한도 초과를 413으로 거부한다")
+    void rejectsOversizedMultipartRequest() {
+        HttpHeaders auth = auth(applicant());
+        String posting = createPosting(auth);
+        assertError(write(auth, HttpMethod.POST, posting, "제목", "large.pdf", pdf(11 * 1024 * 1024)),
+                HttpStatus.PAYLOAD_TOO_LARGE, "PORTFOLIO_FILE_TOO_LARGE");
     }
 
     @Test
