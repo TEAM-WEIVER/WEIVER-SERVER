@@ -9,6 +9,7 @@ import com.weiver.global.config.CorsConfig;
 import com.weiver.global.config.JpaAuditingConfig;
 import com.weiver.global.config.QueryDslConfig;
 import com.weiver.global.config.SecurityConfig;
+import com.weiver.global.config.SwaggerConfig;
 import com.weiver.global.exception.handler.GlobalExceptionHandler;
 import com.weiver.global.security.cookie.CookieProvider;
 import com.weiver.global.security.csrf.CsrfCookieFilter;
@@ -71,7 +72,7 @@ class ApplicantJobPostingHttpTest {
     @Import({ApplicantJobPostingController.class, ApplicantJobPostingService.class, ApplicantProvider.class,
             JobPostingController.class, GlobalExceptionHandler.class, CookieProvider.class,
             JpaAuditingConfig.class, QueryDslConfig.class, SecurityConfig.class, CorsConfig.class,
-            CsrfCookieFilter.class, JwtAuthenticationFilter.class, JwtTokenProvider.class,
+            SwaggerConfig.class, CsrfCookieFilter.class, JwtAuthenticationFilter.class, JwtTokenProvider.class,
             BearerTokenResolver.class, SecurityErrorResponseWriter.class})
     static class HttpTestConfig {
 
@@ -167,10 +168,32 @@ class ApplicantJobPostingHttpTest {
                 {"companyName":"회사","positionName":"백엔드"}
                 """), HttpStatus.BAD_REQUEST, "VALIDATION_FAILED");
         assertError(get(new HttpHeaders(), POSTINGS), HttpStatus.UNAUTHORIZED, "UNAUTHORIZED");
+        assertError(get(companyHeaders, POSTINGS + "/invalid-id"), HttpStatus.BAD_REQUEST, "BIND_FAILED");
         assertError(get(companyHeaders, POSTINGS), HttpStatus.FORBIDDEN, "FORBIDDEN");
         assertError(post(companyHeaders, """
                 {"companyName":"회사","positionName":"백엔드","description":"공고 내용"}
                 """), HttpStatus.FORBIDDEN, "FORBIDDEN");
+    }
+
+    @Test
+    @DisplayName("OpenAPI 문서에서 구직자와 기업 상세 경로를 서로 다른 문서로 제공한다")
+    void separatesOpenApiPaths() {
+        for (String path : new String[]{"/v3/api-docs", "/v3/api-docs/weiver"}) {
+            ResponseEntity<JsonNode> response = get(new HttpHeaders(), path);
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+            JsonNode paths = response.getBody().path("paths");
+            assertThat(paths.path("/api/job-postings/{postingPublicId}").has("get")).isTrue();
+            assertThat(paths.has("/api/job-postings/{jdId}")).isFalse();
+        }
+
+        ResponseEntity<JsonNode> response = get(new HttpHeaders(), "/v3/api-docs/company-job-postings");
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        JsonNode paths = response.getBody().path("paths");
+        assertThat(paths.has("/api/job-postings/{postingPublicId}")).isFalse();
+        assertThat(paths.path("/api/job-postings/{jdId}").has("get")).isTrue();
+        assertThat(paths.path("/api/job-postings/{jdId}").has("put")).isTrue();
+        assertThat(paths.path("/api/job-postings/{jdId}").has("delete")).isTrue();
+        assertThat(paths.path("/api/companies/job-postings").has("post")).isTrue();
     }
 
     private HttpHeaders authHeaders(String publicId, UserRole role) {

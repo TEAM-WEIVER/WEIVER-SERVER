@@ -12,7 +12,8 @@ import java.util.UUID;
 @Builder
 @AllArgsConstructor(access = AccessLevel.PRIVATE)
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
-@Table(name = "applicant_job_postings")
+@Table(name = "applicant_job_postings", indexes = @Index(
+        name = "idx_applicant_job_postings_owner_id", columnList = "applicant_id, job_posting_id"))
 public class ApplicantJobPosting extends BaseTimeEntity {
 
     @Id

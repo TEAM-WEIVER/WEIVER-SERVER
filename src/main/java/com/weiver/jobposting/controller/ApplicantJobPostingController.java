@@ -27,6 +27,9 @@ import java.util.List;
 @RequiredArgsConstructor
 public class ApplicantJobPostingController {
 
+    static final String PUBLIC_ID_PATTERN =
+            "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
+
     private final ApplicantJobPostingService service;
 
     @Operation(summary = "지원 공고 등록")
@@ -47,7 +50,7 @@ public class ApplicantJobPostingController {
     }
 
     @Operation(summary = "내 지원 공고 상세")
-    @GetMapping("/{postingPublicId:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}}")
+    @GetMapping("/{postingPublicId:" + PUBLIC_ID_PATTERN + "}")
     public ResponseEntity<ApiResponse<ApplicantJobPostingResponseDTO>> detail(
             @AuthenticationPrincipal AuthenticatedPrincipal principal,
             @PathVariable String postingPublicId) {

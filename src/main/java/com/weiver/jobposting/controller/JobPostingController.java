@@ -93,7 +93,7 @@ public class JobPostingController {
             description = "단일 채용 공고의 상세 정보와 이메일 템플릿 정보를 조회합니다." +
                     "기업 대시보드의 공고리스트에서 수정 버튼을 눌렀을 때, 해당 공고의 상세 정보를 조회하는 API입니다.<br>"
     )
-    @GetMapping("/api/job-postings/{jdId:[0-9]+}")
+    @GetMapping("/api/job-postings/{jdId:(?!" + ApplicantJobPostingController.PUBLIC_ID_PATTERN + "$).+}")
     public ResponseEntity<ApiResponse<JobPostingResponseDTO>> getJobPosting(
             @AuthenticationPrincipal @Parameter(hidden = true) AuthenticatedPrincipal principal,
             @Parameter(description = "조회할 공고의 고유 ID", example = "1")
