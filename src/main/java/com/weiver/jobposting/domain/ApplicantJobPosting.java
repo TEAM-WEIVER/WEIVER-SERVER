@@ -21,22 +21,22 @@ public class ApplicantJobPosting extends BaseTimeEntity {
     private Long jobPostingId;
 
     @Builder.Default
-    @Column(nullable = false, unique = true, updatable = false, length = 36)
+    @Column(name = "public_id", nullable = false, unique = true, updatable = false, length = 36)
     private String publicId = UUID.randomUUID().toString();
 
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "applicant_id", nullable = false)
     private Applicant applicant;
 
-    @Column(nullable = false)
+    @Column(name = "company_name", nullable = false)
     private String companyName;
 
-    @Column(nullable = false)
+    @Column(name = "position_name", nullable = false)
     private String positionName;
 
-    @Column(nullable = false, columnDefinition = "TEXT")
+    @Column(name = "description", nullable = false, columnDefinition = "TEXT")
     private String description;
 
-    @Column(columnDefinition = "TEXT")
+    @Column(name = "url", columnDefinition = "TEXT")
     private String url;
 }
