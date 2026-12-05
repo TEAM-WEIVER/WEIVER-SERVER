@@ -25,7 +25,13 @@ public record WorkExperienceDetailResponseDTO(
         String duties,
 
         @Schema(description = "고용 형태 (예: INTERN, FULL_TIME 등)", example = "INTERN")
-        String employmentType
+        String employmentType,
+
+        @Schema(description = "재직 상태 (EMPLOYED, RESIGNED. 이관 전 데이터면 null)", example = "RESIGNED", nullable = true)
+        String employmentStatus,
+
+        @Schema(description = "경력 인정 여부", example = "true")
+        Boolean isRecognized
 ) {
     public static WorkExperienceDetailResponseDTO from(WorkExperience workExperience) {
         return new WorkExperienceDetailResponseDTO(
@@ -35,7 +41,9 @@ public record WorkExperienceDetailResponseDTO(
                 workExperience.getStartDate().toString(),
                 workExperience.getEndDate() != null ? workExperience.getEndDate().toString() : null,
                 workExperience.getDuties(),
-                workExperience.getEmploymentType().name()
+                workExperience.getEmploymentType().name(),
+                workExperience.getEmploymentStatus() != null ? workExperience.getEmploymentStatus().name() : null,
+                workExperience.isRecognized()
         );
     }
 }

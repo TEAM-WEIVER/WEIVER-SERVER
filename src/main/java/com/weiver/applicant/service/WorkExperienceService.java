@@ -1,6 +1,7 @@
 package com.weiver.applicant.service;
 
 import com.weiver.applicant.domain.Applicant;
+import com.weiver.applicant.domain.Resume;
 import com.weiver.applicant.domain.WorkExperience;
 import com.weiver.applicant.dto.request.post.WorkExperienceRequestDTO;
 import com.weiver.applicant.dto.request.put.WorkExperienceUpdateDetailDTO;
@@ -27,20 +28,23 @@ public class WorkExperienceService {
 
     private final WorkExperienceRepository workExperienceRepository;
     private final ApplicantRepository applicantRepository;
+    private final ResumeService resumeService;
 
 
     public void saveWorkExperienceInfo(String publicId, WorkExperienceRequestDTO requestDTO) {
-        Applicant applicant = getApplicant(publicId);
+        // 기존 경로는 마스터 이력서에 쓴다(없으면 지연 생성).
+        Resume master = resumeService.getOrCreateMaster(getApplicant(publicId));
 
-        List<WorkExperience> experienceList = requestDTO.toEntityList(applicant);
+        List<WorkExperience> experienceList = requestDTO.toEntityList(master);
 
         workExperienceRepository.saveAll(experienceList);
     }
 
     public void updateWorkExperienceInfo(String publicId, WorkExperienceUpdateRequestDTO requestDTO) {
-        Applicant applicant = getApplicant(publicId);
+        // 목록·삭제 범위·소유 확인을 마스터 이력서 항목으로 좁힌다. 공고별 이력서 항목 ID는 NOT_FOUND다.
+        Resume master = resumeService.getOrCreateMaster(getApplicant(publicId));
 
-        List<WorkExperience> existingExperiences = workExperienceRepository.findAllByApplicantOrderByStartDateDesc(applicant);
+        List<WorkExperience> existingExperiences = workExperienceRepository.findAllByResumeOrderByStartDateDesc(master);
 
         Set<Long> requestExperienceIds = requestDTO.workExperienceList().stream()
                 .map(WorkExperienceUpdateDetailDTO::workExperienceId)
@@ -55,7 +59,7 @@ public class WorkExperienceService {
         List<WorkExperience> toSave = new ArrayList<>();
         for(WorkExperienceUpdateDetailDTO detailDTO : requestDTO.workExperienceList()) {
             if(detailDTO.workExperienceId() == null) {
-                toSave.add(detailDTO.toEntity(applicant));
+                toSave.add(detailDTO.toEntity(master));
             } else {
                 WorkExperience existingExperience = existingExperiences.stream()
                         .filter(we -> we.getExperienceId().equals(detailDTO.workExperienceId()))
@@ -82,7 +86,7 @@ public class WorkExperienceService {
     public String getPositionName(String applicantPublicId) {
         Applicant applicant = getApplicant(applicantPublicId);
 
-        List<WorkExperience> experiences = workExperienceRepository.findAllByApplicantOrderByStartDateDesc(applicant);
+        List<WorkExperience> experiences = workExperienceRepository.findAllInMasterByApplicantOrderByStartDateDesc(applicant);
         if(experiences.isEmpty()) {
             return null;
         }
@@ -95,7 +99,7 @@ public class WorkExperienceService {
     public List<MajorCareerDTO> getCareerSummary(String applicantPublicId) {
         Applicant applicant = getApplicant(applicantPublicId);
 
-        List<WorkExperience> experiences = workExperienceRepository.findAllByApplicantOrderByStartDateDesc(applicant);
+        List<WorkExperience> experiences = workExperienceRepository.findAllInMasterByApplicantOrderByStartDateDesc(applicant);
         return experiences.stream()
                 .map(MajorCareerDTO::from)
                 .toList();

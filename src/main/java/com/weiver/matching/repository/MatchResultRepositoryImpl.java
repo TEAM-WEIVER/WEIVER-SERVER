@@ -9,6 +9,7 @@ import com.querydsl.jpa.impl.JPAQuery;
 import com.querydsl.jpa.impl.JPAQueryFactory;
 import com.weiver.analysis.type.CulturefitStyle;
 import com.weiver.applicant.domain.QWorkExperience;
+import com.weiver.applicant.type.ResumeType;
 import com.weiver.matching.domain.MatchResult;
 import com.weiver.matching.dto.request.ApplicantSearchCondition;
 import com.weiver.matching.dto.response.ApplicantListResponseDTO;
@@ -42,15 +43,20 @@ public class MatchResultRepositoryImpl implements MatchResultRepositoryCustom {
 
         QWorkExperience weSub = new QWorkExperience("weSub");
 
+        // 최근 직무는 마스터 이력서 경력만 본다(공고별 이력서 경력은 제외). 두 단계 모두 마스터로 제한한다.
         StringExpression recentPositionSubQuery = Expressions.asString(
                 JPAExpressions.select(workExperience.position)
                         .from(workExperience)
                         .where(
                                 workExperience.applicant.eq(applicant),
+                                workExperience.resume.resumeType.eq(ResumeType.MASTER),
                                 workExperience.experienceId.eq(
                                         JPAExpressions.select(weSub.experienceId.max())
                                                 .from(weSub)
-                                                .where(weSub.applicant.eq(applicant))
+                                                .where(
+                                                        weSub.applicant.eq(applicant),
+                                                        weSub.resume.resumeType.eq(ResumeType.MASTER)
+                                                )
                                 )
                         )
         );

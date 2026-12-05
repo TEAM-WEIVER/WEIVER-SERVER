@@ -1,7 +1,7 @@
 package com.weiver.applicant.dto.request.post;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
-import com.weiver.applicant.domain.Applicant;
+import com.weiver.applicant.domain.Resume;
 import com.weiver.applicant.domain.Award;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.Valid;
@@ -15,9 +15,9 @@ public record AwardRequestDTO (
         @Valid @NotNull
         @JsonProperty("AwardDTO")
         List<AwardDetailDTO> awardList) {
-    public List<Award> toEntityList(Applicant applicant) {
+    public List<Award> toEntityList(Resume resume) {
         return this.awardList.stream()
-                .map(detailDTO -> detailDTO.toEntity(applicant))
+                .map(detailDTO -> detailDTO.toEntity(resume))
                 .toList();
     }
 }

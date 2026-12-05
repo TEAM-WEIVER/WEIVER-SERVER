@@ -56,6 +56,9 @@ class ApplicantServiceTest {
     @Mock private S3Service s3Service;
     @Mock private ApplicantAnalysisSubmissionService applicantAnalysisSubmissionService;
 
+    @Mock
+    private ResumeService resumeService;
+
     @InjectMocks
     private ApplicantService applicantService;
 
@@ -132,6 +135,7 @@ class ApplicantServiceTest {
 
         given(applicantRepository.findByPublicId(publicId))
                 .willReturn(Optional.of(realApplicant));
+        given(resumeService.getOrCreateMaster(realApplicant)).willReturn(Resume.master(realApplicant));
 
         // When
         awardService.saveAwardInfo(publicId, awardRequestDTO);
@@ -145,6 +149,7 @@ class ApplicantServiceTest {
         assertThat(savedAwards).hasSize(1);
         assertThat(savedAwards.get(0).getAwardName()).isEqualTo("대상");
         assertThat(savedAwards.get(0).getApplicant().getPublicId()).isEqualTo(publicId);
+        assertThat(savedAwards.get(0).getResume().isMaster()).isTrue();
     }
     
 
@@ -166,6 +171,7 @@ class ApplicantServiceTest {
 
         given(applicantRepository.findByPublicId(publicId))
                 .willReturn(Optional.of(realApplicant));
+        given(resumeService.getOrCreateMaster(realApplicant)).willReturn(Resume.master(realApplicant));
 
         // When
         educationService.saveEducationInfo(publicId, realRequestDTO);
@@ -205,6 +211,7 @@ class ApplicantServiceTest {
 
         given(applicantRepository.findByPublicId(publicId))
                 .willReturn(Optional.of(realApplicant));
+        given(resumeService.getOrCreateMaster(realApplicant)).willReturn(Resume.master(realApplicant));
 
         // When
         educationService.saveEducationInfo(publicId, realRequestDTO);
@@ -396,13 +403,13 @@ class ApplicantServiceTest {
                 .willReturn(Optional.of(realApplicant));
 
         // 부모 엔티티를 넘겨줬을 때, 미리 만들어둔 자식 리스트를 반환하도록 세팅
-        given(educationRepository.findAllByApplicant(realApplicant))
+        given(educationRepository.findAllInMasterByApplicant(realApplicant))
                 .willReturn(List.of(education));
-        given(awardRepository.findAllByApplicant(realApplicant))
+        given(awardRepository.findAllInMasterByApplicant(realApplicant))
                 .willReturn(List.of(award));
-        given(workExperienceRepository.findAllByApplicantOrderByStartDateDesc(realApplicant))
+        given(workExperienceRepository.findAllInMasterByApplicantOrderByStartDateDesc(realApplicant))
                 .willReturn(List.of(workExperience));
-        given(certificateRepository.findAllByApplicant(realApplicant))
+        given(certificateRepository.findAllInMasterByApplicant(realApplicant))
                 .willReturn(List.of(certificate));
 
         // When
@@ -411,10 +418,10 @@ class ApplicantServiceTest {
         // Then
         
         // N+1 발생 여부 확인
-        verify(educationRepository, times(1)).findAllByApplicant(realApplicant);
-        verify(awardRepository, times(1)).findAllByApplicant(realApplicant);
-        verify(workExperienceRepository, times(1)).findAllByApplicantOrderByStartDateDesc(realApplicant);
-        verify(certificateRepository, times(1)).findAllByApplicant(realApplicant);
+        verify(educationRepository, times(1)).findAllInMasterByApplicant(realApplicant);
+        verify(awardRepository, times(1)).findAllInMasterByApplicant(realApplicant);
+        verify(workExperienceRepository, times(1)).findAllInMasterByApplicantOrderByStartDateDesc(realApplicant);
+        verify(certificateRepository, times(1)).findAllInMasterByApplicant(realApplicant);
 
         // 부모 DTO 변환 검증
         assertThat(responseDTO.applicant().name()).isEqualTo("이현우");
@@ -437,7 +444,7 @@ class ApplicantServiceTest {
         Applicant applicant = completedApplicantWithSyncStatus(publicId, ProfileSyncStatus.COMPLETED);
 
         given(applicantRepository.findByPublicId(publicId)).willReturn(Optional.of(applicant));
-        given(educationRepository.existsByApplicant(applicant)).willReturn(true);
+        given(educationRepository.existsInMasterByApplicant(applicant)).willReturn(true);
         given(essayAnswerRepository.existsByApplicant(applicant)).willReturn(true);
         given(portfolioRepository.existsByApplicant(applicant)).willReturn(true);
 
@@ -461,7 +468,7 @@ class ApplicantServiceTest {
         Applicant applicant = completedApplicantWithSyncStatus(publicId, ProfileSyncStatus.REQUESTED);
 
         given(applicantRepository.findByPublicId(publicId)).willReturn(Optional.of(applicant));
-        given(educationRepository.existsByApplicant(applicant)).willReturn(true);
+        given(educationRepository.existsInMasterByApplicant(applicant)).willReturn(true);
         given(essayAnswerRepository.existsByApplicant(applicant)).willReturn(true);
         given(portfolioRepository.existsByApplicant(applicant)).willReturn(true);
 
@@ -483,7 +490,7 @@ class ApplicantServiceTest {
         Applicant applicant = completedApplicantWithSyncStatus(publicId, ProfileSyncStatus.PENDING);
 
         given(applicantRepository.findByPublicId(publicId)).willReturn(Optional.of(applicant));
-        given(educationRepository.existsByApplicant(applicant)).willReturn(true);
+        given(educationRepository.existsInMasterByApplicant(applicant)).willReturn(true);
         given(essayAnswerRepository.existsByApplicant(applicant)).willReturn(true);
         given(portfolioRepository.existsByApplicant(applicant)).willReturn(true);
 
@@ -505,7 +512,7 @@ class ApplicantServiceTest {
         Applicant applicant = completedApplicantWithSyncStatus(publicId, ProfileSyncStatus.FAILED);
 
         given(applicantRepository.findByPublicId(publicId)).willReturn(Optional.of(applicant));
-        given(educationRepository.existsByApplicant(applicant)).willReturn(true);
+        given(educationRepository.existsInMasterByApplicant(applicant)).willReturn(true);
         given(essayAnswerRepository.existsByApplicant(applicant)).willReturn(true);
         given(portfolioRepository.existsByApplicant(applicant)).willReturn(true);
 
@@ -526,7 +533,7 @@ class ApplicantServiceTest {
         Applicant applicant = completedApplicantWithSyncStatus(publicId, ProfileSyncStatus.REQUESTED);
 
         given(applicantRepository.findByPublicId(publicId)).willReturn(Optional.of(applicant));
-        given(educationRepository.existsByApplicant(applicant)).willReturn(true);
+        given(educationRepository.existsInMasterByApplicant(applicant)).willReturn(true);
         given(essayAnswerRepository.existsByApplicant(applicant)).willReturn(true);
         given(portfolioRepository.existsByApplicant(applicant)).willReturn(true);
 
@@ -546,7 +553,7 @@ class ApplicantServiceTest {
         Applicant applicant = completedApplicantWithSyncStatus(publicId, ProfileSyncStatus.FAILED);
 
         given(applicantRepository.findByPublicId(publicId)).willReturn(Optional.of(applicant));
-        given(educationRepository.existsByApplicant(applicant)).willReturn(true);
+        given(educationRepository.existsInMasterByApplicant(applicant)).willReturn(true);
         given(essayAnswerRepository.existsByApplicant(applicant)).willReturn(true);
         given(portfolioRepository.existsByApplicant(applicant)).willReturn(true);
 
@@ -565,7 +572,7 @@ class ApplicantServiceTest {
         Applicant applicant = completedApplicantWithSyncStatus(publicId, ProfileSyncStatus.COMPLETED);
 
         given(applicantRepository.findByPublicId(publicId)).willReturn(Optional.of(applicant));
-        given(educationRepository.existsByApplicant(applicant)).willReturn(true);
+        given(educationRepository.existsInMasterByApplicant(applicant)).willReturn(true);
         given(essayAnswerRepository.existsByApplicant(applicant)).willReturn(true);
         given(portfolioRepository.existsByApplicant(applicant)).willReturn(true);
 
@@ -584,10 +591,10 @@ class ApplicantServiceTest {
         Applicant applicant = completedApplicantWithSyncStatus(publicId, ProfileSyncStatus.COMPLETED);
 
         given(applicantRepository.findByPublicId(publicId)).willReturn(Optional.of(applicant));
-        given(educationRepository.existsByApplicant(applicant)).willReturn(false);
-        given(workExperienceRepository.existsByApplicant(applicant)).willReturn(false);
-        given(certificateRepository.existsByApplicant(applicant)).willReturn(false);
-        given(awardRepository.existsByApplicant(applicant)).willReturn(false);
+        given(educationRepository.existsInMasterByApplicant(applicant)).willReturn(false);
+        given(workExperienceRepository.existsInMasterByApplicant(applicant)).willReturn(false);
+        given(certificateRepository.existsInMasterByApplicant(applicant)).willReturn(false);
+        given(awardRepository.existsInMasterByApplicant(applicant)).willReturn(false);
         given(essayAnswerRepository.existsByApplicant(applicant)).willReturn(true);
         given(portfolioRepository.existsByApplicant(applicant)).willReturn(true);
 
@@ -626,7 +633,7 @@ class ApplicantServiceTest {
         Applicant applicant = completedApplicantWithSyncStatus(publicId, ProfileSyncStatus.PENDING);
 
         given(applicantRepository.findWithLockByPublicId(publicId)).willReturn(Optional.of(applicant));
-        given(educationRepository.existsByApplicant(applicant)).willReturn(true);
+        given(educationRepository.existsInMasterByApplicant(applicant)).willReturn(true);
         given(essayAnswerRepository.existsByApplicant(applicant)).willReturn(true);
         given(portfolioRepository.existsByApplicant(applicant)).willReturn(true);
 
@@ -645,7 +652,7 @@ class ApplicantServiceTest {
         Applicant applicant = completedApplicantWithSyncStatus(publicId, ProfileSyncStatus.FAILED);
 
         given(applicantRepository.findWithLockByPublicId(publicId)).willReturn(Optional.of(applicant));
-        given(educationRepository.existsByApplicant(applicant)).willReturn(true);
+        given(educationRepository.existsInMasterByApplicant(applicant)).willReturn(true);
         given(essayAnswerRepository.existsByApplicant(applicant)).willReturn(true);
         given(portfolioRepository.existsByApplicant(applicant)).willReturn(true);
 
@@ -700,7 +707,7 @@ class ApplicantServiceTest {
         Applicant applicant = completedApplicantWithSyncStatus(publicId, ProfileSyncStatus.PENDING);
 
         given(applicantRepository.findWithLockByPublicId(publicId)).willReturn(Optional.of(applicant));
-        given(educationRepository.existsByApplicant(applicant)).willReturn(true);
+        given(educationRepository.existsInMasterByApplicant(applicant)).willReturn(true);
         given(essayAnswerRepository.existsByApplicant(applicant)).willReturn(true);
         given(portfolioRepository.existsByApplicant(applicant)).willReturn(false);
 

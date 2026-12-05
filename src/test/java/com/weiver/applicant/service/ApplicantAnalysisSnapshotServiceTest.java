@@ -320,10 +320,10 @@ class ApplicantAnalysisSnapshotServiceTest {
 
     private void givenDocuments(List<Education> educations, List<WorkExperience> experiences,
                                 List<Certificate> certificates, List<Award> awards, List<EssayAnswer> essays) {
-        given(educationRepository.findAllByApplicant(applicant)).willReturn(educations);
-        given(workExperienceRepository.findAllByApplicantOrderByStartDateDesc(applicant)).willReturn(experiences);
-        given(certificateRepository.findAllByApplicant(applicant)).willReturn(certificates);
-        given(awardRepository.findAllByApplicant(applicant)).willReturn(awards);
+        given(educationRepository.findAllInMasterByApplicant(applicant)).willReturn(educations);
+        given(workExperienceRepository.findAllInMasterByApplicantOrderByStartDateDesc(applicant)).willReturn(experiences);
+        given(certificateRepository.findAllInMasterByApplicant(applicant)).willReturn(certificates);
+        given(awardRepository.findAllInMasterByApplicant(applicant)).willReturn(awards);
         given(essayAnswerRepository.findAllByApplicantWithQuestionOrderBySequence(applicant)).willReturn(essays);
     }
 

@@ -1,5 +1,6 @@
 package com.weiver.applicant.domain;
 
+import com.weiver.applicant.dto.request.item.EducationItemRequestDTO;
 import com.weiver.applicant.dto.request.put.EducationUpdateDetailDTO;
 import com.weiver.applicant.type.Degree;
 import com.weiver.applicant.type.Status;
@@ -36,6 +37,9 @@ public class Education extends BaseTimeEntity {
     @Column(name = "gpa", columnDefinition = "DECIMAL(3,2)")
     private BigDecimal gpa;
 
+    @Column(name = "gpa_scale", columnDefinition = "DECIMAL(2,1)")
+    private BigDecimal gpaScale;
+
     @Column(name = "start_date", columnDefinition = "DATE", nullable = false)
     private YearMonth startDate;
 
@@ -50,6 +54,50 @@ public class Education extends BaseTimeEntity {
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "applicant_id", nullable = false)
     private Applicant applicant;
+
+    // 운영 NOT NULL은 이관 뒤 수동 DDL로 건다(이관 전 행은 NULL).
+    @ToString.Exclude
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "resume_id")
+    private Resume resume;
+
+    /** 이력서 항목 API용 생성. applicant는 이력서의 구직자로 맞춘다. */
+    public static Education create(Resume resume, EducationItemRequestDTO dto) {
+        Education education = Education.builder()
+                .resume(resume)
+                .applicant(resume.getApplicant())
+                .build();
+        education.update(dto);
+        return education;
+    }
+
+    /** 이력서 항목 API용 한 칸 저장(항목 전체 값). */
+    public void update(EducationItemRequestDTO dto) {
+        this.degree = dto.degreeType();
+        this.schoolName = dto.schoolName();
+        this.major = dto.major();
+        this.gpa = dto.gpa();
+        this.gpaScale = dto.gpaScale();
+        this.startDate = dto.startDate();
+        this.endDate = dto.endDate();
+        this.status = dto.status();
+    }
+
+    /** 다른 이력서로 모든 필드를 복사한 새 항목(PK 없음)을 만든다. */
+    public Education copyTo(Resume target) {
+        return Education.builder()
+                .resume(target)
+                .applicant(target.getApplicant())
+                .degree(degree)
+                .schoolName(schoolName)
+                .major(major)
+                .gpa(gpa)
+                .gpaScale(gpaScale)
+                .startDate(startDate)
+                .endDate(endDate)
+                .status(status)
+                .build();
+    }
 
     /**
      * 편의 메소드

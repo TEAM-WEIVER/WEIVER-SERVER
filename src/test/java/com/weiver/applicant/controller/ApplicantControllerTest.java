@@ -107,19 +107,19 @@ class ApplicantControllerTest {
         );
 
         AwardDetailResponseDTO mockAwardDetail = new AwardDetailResponseDTO(
-                1L, "한국인터넷진흥원장상", "2025-11-02", "한국인터넷진흥원(KISA)"
+                1L, "한국인터넷진흥원장상", "2025-11-02", "한국인터넷진흥원(KISA)", null
         );
 
         CertificateDetailResponseDTO mockCertificateDetail = new CertificateDetailResponseDTO(
-                1L, "정보처리기사", "2025-03-25", "한국산업인력공단"
+                1L, "정보처리기사", "2025-03-25", "한국산업인력공단", null
         );
 
         EducationDetailResponseDTO mockEducationDetail = new EducationDetailResponseDTO(
-                1L, "한양대학교 에리카", "MASTER", "컴퓨터학부", null, "2021-03", null, "ACTIVE"
+                1L, "한양대학교 에리카", "MASTER", "컴퓨터학부", null, "2021-03", null, "ACTIVE", null
         );
 
         WorkExperienceDetailResponseDTO mockWorkExperienceDetail = new WorkExperienceDetailResponseDTO(
-                1L, "SK하이닉스", "인턴", "2026-02-02", null, "백엔드개발해요", "INTERN"
+                1L, "SK하이닉스", "인턴", "2026-02-02", null, "백엔드개발해요", "INTERN", null, true
         );
 
         ApplicantInfoResponseDTO mockResponseDTO = new ApplicantInfoResponseDTO(

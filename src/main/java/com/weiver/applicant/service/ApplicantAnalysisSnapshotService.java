@@ -63,15 +63,15 @@ public class ApplicantAnalysisSnapshotService {
                 applicant.getApplicantId(),
                 submissionVersion,
                 applicant.getName(),
-                educationRepository.findAllByApplicant(applicant).stream()
+                educationRepository.findAllInMasterByApplicant(applicant).stream()
                         .sorted(Comparator.comparing(Education::getEducationId, nullsLast()))
                         .map(this::toEducationData)
                         .toList(),
-                workExperienceRepository.findAllByApplicantOrderByStartDateDesc(applicant).stream()
+                workExperienceRepository.findAllInMasterByApplicantOrderByStartDateDesc(applicant).stream()
                         .sorted(Comparator.comparing(WorkExperience::getExperienceId, nullsLast()))
                         .map(this::toExperienceData)
                         .toList(),
-                certificateRepository.findAllByApplicant(applicant).stream()
+                certificateRepository.findAllInMasterByApplicant(applicant).stream()
                         .sorted(Comparator.comparing(Certificate::getCertificateId, nullsLast()))
                         .map(Certificate::getCertificateName)
                         .toList(),
@@ -85,7 +85,7 @@ public class ApplicantAnalysisSnapshotService {
                                 answer.getAnswer()
                         ))
                         .toList(),
-                awardRepository.findAllByApplicant(applicant).stream()
+                awardRepository.findAllInMasterByApplicant(applicant).stream()
                         .sorted(Comparator.comparing(Award::getAwardId, nullsLast()))
                         .map(this::toAwardData)
                         .toList(),

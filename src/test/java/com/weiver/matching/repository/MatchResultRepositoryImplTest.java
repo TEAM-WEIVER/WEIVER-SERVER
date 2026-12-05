@@ -5,7 +5,9 @@ import com.weiver.analysis.domain.CultureReport;
 import com.weiver.analysis.domain.TechnicalSkillReport;
 import com.weiver.analysis.type.CulturefitStyle;
 import com.weiver.applicant.domain.Applicant;
+import com.weiver.applicant.domain.Resume;
 import com.weiver.applicant.domain.WorkExperience;
+import com.weiver.jobposting.domain.ApplicantJobPosting;
 import com.weiver.applicant.type.EmploymentType;
 import com.weiver.company.domain.Company;
 import com.weiver.company.type.*;
@@ -130,8 +132,11 @@ class MatchResultRepositoryTest {
         em.persist(CultureReport.builder().applicant(app1).culturefitStyles(CulturefitStyle.INCLUSIVE_INNOVATOR).build());
         em.persist(TechnicalSkillReport.builder().applicant(app1).skillTags(List.of("Java", "Spring Boot", "Redis")).build());
 
+        Resume app1Master = Resume.master(app1);
+        em.persist(app1Master);
         em.persist(WorkExperience.builder()
                 .applicant(app1)
+                .resume(app1Master)
                 .companyName("A 스타트업")
                 .employmentType(EmploymentType.INTERN)
                 .isRecognized(false)
@@ -142,6 +147,7 @@ class MatchResultRepositoryTest {
 
         em.persist(WorkExperience.builder()
                 .applicant(app1)
+                .resume(app1Master)
                 .companyName("B 중견기업")
                 .position("백엔드 시니어")
                 .employmentType(EmploymentType.CONTRACT)
@@ -268,6 +274,56 @@ class MatchResultRepositoryTest {
     }
 
     @Test
+    @DisplayName("최근 직무 서브쿼리는 마스터 이력서 경력만 본다: 더 나중에 저장된 공고별 이력서 경력은 무시한다.")
+    void searchApplicants_SubQuery_UsesMasterResumeOnly() {
+        // given: 지원자 1(pub-1)에게 공고별 이력서와 그 경력을 마스터 경력보다 나중(더 큰 ID)에 저장한다.
+        Applicant app1 = em.createQuery("select a from Applicant a where a.publicId = 'pub-1'", Applicant.class)
+                .getSingleResult();
+        ApplicantJobPosting posting = ApplicantJobPosting.builder()
+                .applicant(app1).companyName("지원 회사").positionName("지원 직무").description("내용").build();
+        em.persist(posting);
+        Resume application = Resume.application(app1, posting);
+        em.persist(application);
+        em.persist(WorkExperience.builder()
+                .applicant(app1)
+                .resume(application)
+                .companyName("공고별 회사")
+                .position("공고별 직무")
+                .employmentType(EmploymentType.FULL_TIME)
+                .isRecognized(true)
+                .startDate(LocalDate.of(2025, 1, 1))
+                .build());
+        // 마스터 없이 공고별 이력서 경력만 있는 지원자 2(pub-2)
+        Applicant app2 = em.createQuery("select a from Applicant a where a.publicId = 'pub-2'", Applicant.class)
+                .getSingleResult();
+        ApplicantJobPosting posting2 = ApplicantJobPosting.builder()
+                .applicant(app2).companyName("지원 회사").positionName("지원 직무").description("내용").build();
+        em.persist(posting2);
+        Resume application2 = Resume.application(app2, posting2);
+        em.persist(application2);
+        em.persist(WorkExperience.builder()
+                .applicant(app2)
+                .resume(application2)
+                .companyName("공고별 회사")
+                .position("공고별 직무")
+                .employmentType(EmploymentType.FULL_TIME)
+                .isRecognized(true)
+                .startDate(LocalDate.of(2025, 1, 1))
+                .build());
+        em.flush();
+        em.clear();
+
+        // when
+        List<ApplicantListResponseDTO> content = matchResultRepositoryCustom.searchApplicants(
+                ApplicantSearchCondition.builder().jdId(testJobPosting.getJdId()).build(), PageRequest.of(0, 10))
+                .getContent();
+
+        // then
+        assertThat(content.get(0).position()).isEqualTo("백엔드 시니어");
+        assertThat(content.get(1).position()).isNull();
+    }
+
+    @Test
     @DisplayName("엣지케이스(Enum): 잘못된 CultureStyle 문자열이 들어오면 무시하고 전체를 반환한다.")
     void searchApplicants_InvalidCultureStyle_Ignored() {
         ApplicantSearchCondition condition = ApplicantSearchCondition.builder()
@@ -301,8 +357,11 @@ class MatchResultRepositoryTest {
                 .culturefitTag(List.of("팀워크", "리더십"))
                 .build());
         em.persist(TechnicalSkillReport.builder().applicant(mapped).skillTags(List.of("Kotlin", "Kafka")).build());
+        Resume mappedMaster = Resume.master(mapped);
+        em.persist(mappedMaster);
         em.persist(WorkExperience.builder()
                 .applicant(mapped)
+                .resume(mappedMaster)
                 .companyName("C 기업")
                 .position("데이터 엔지니어")
                 .employmentType(EmploymentType.CONTRACT)
@@ -464,14 +523,18 @@ class MatchResultRepositoryTest {
 
         // 테스트 데이터가 적어 플래너가 seq scan을 고르므로, 인덱스를 쓸 수 있는지만 확인하려고 seq scan을 끈다.
         em.createNativeQuery("select set_config('enable_seqscan', 'off', true)").getSingleResult();
-        // searchApplicants가 만드는 것과 같은 상관 서브쿼리 형태(지원자 행마다 최근 직무 조회)로 확인한다.
+        // searchApplicants가 만드는 것과 같은 상관 서브쿼리 형태(지원자 행마다 마스터 이력서의 최근 직무 조회)로 확인한다.
+        // Hibernate가 생성하는 SQL과 같게 두 단계 모두 resumes 조인 + MASTER 조건을 둔다.
         @SuppressWarnings("unchecked")
         List<String> plan = em.createNativeQuery(
                         "explain select a.applicant_id, (" +
                                 "select we.position from work_experiences we " +
-                                "where we.applicant_id = a.applicant_id and we.experience_id = (" +
+                                "join resumes r1 on r1.resume_id = we.resume_id " +
+                                "where we.applicant_id = a.applicant_id and r1.resume_type = 'MASTER' " +
+                                "and we.experience_id = (" +
                                 "select max(ws.experience_id) from work_experiences ws " +
-                                "where ws.applicant_id = a.applicant_id)) " +
+                                "join resumes r2 on r2.resume_id = ws.resume_id " +
+                                "where ws.applicant_id = a.applicant_id and r2.resume_type = 'MASTER')) " +
                                 "from applicants a")
                 .getResultList();
 
