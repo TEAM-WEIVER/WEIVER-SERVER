@@ -15,6 +15,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 @Service
 @Transactional
@@ -22,6 +23,7 @@ import java.util.Optional;
 public class ApplicantJobPostingEssayService {
 
     private static final int MAX_ANSWER_LENGTH = 1_500;
+    private static final Pattern WHITESPACE_ONLY = Pattern.compile("\\s*", Pattern.UNICODE_CHARACTER_CLASS);
 
     private final ApplicantJobPostingService postingService;
     private final ApplicantJobPostingEssayRepository essayRepository;
@@ -70,12 +72,16 @@ public class ApplicantJobPostingEssayService {
         }
         for (ApplicationEssayItem item : items) {
             String answer = item.answer();
-            if (item.question() == null || item.question().isBlank() || answer == null || answer.isBlank()) {
+            if (isBlank(item.question()) || isBlank(answer)) {
                 throw new BusinessException(ErrorCode.VALIDATION_FAILED);
             }
             if (answer.codePointCount(0, answer.length()) > MAX_ANSWER_LENGTH) {
                 throw new BusinessException(ErrorCode.ESSAY_ANSWER_TOO_LONG);
             }
         }
+    }
+
+    private boolean isBlank(String value) {
+        return value == null || WHITESPACE_ONLY.matcher(value).matches();
     }
 }

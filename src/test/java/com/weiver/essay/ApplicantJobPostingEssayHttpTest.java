@@ -6,6 +6,7 @@ import com.weiver.applicant.repository.ApplicantRepository;
 import com.weiver.applicant.service.ApplicantProvider;
 import com.weiver.essay.controller.ApplicantJobPostingEssayController;
 import com.weiver.essay.domain.ApplicationEssayItem;
+import com.weiver.essay.dto.request.ApplicantJobPostingEssayRequestDTO;
 import com.weiver.essay.domain.EssayAnswer;
 import com.weiver.essay.domain.EssayQuestion;
 import com.weiver.essay.repository.EssayAnswerRepository;
@@ -43,17 +44,23 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 import org.springframework.http.*;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.PostgreSQLContainer;
 
 import java.net.HttpCookie;
+import java.time.Duration;
+import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 
 @SpringBootTest(classes = ApplicantJobPostingEssayHttpTest.HttpTestConfig.class,
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
@@ -117,6 +124,10 @@ class ApplicantJobPostingEssayHttpTest {
     private EssayQuestionRepository questions;
     @Autowired
     private EssayAnswerRepository legacyAnswers;
+    @Autowired
+    private JdbcTemplate jdbc;
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     @Test
     @DisplayName("임시저장 내용을 복원하고 문항 삭제 후 남은 순서로 최종 저장한다")
@@ -193,6 +204,30 @@ class ApplicantJobPostingEssayHttpTest {
     }
 
     @Test
+    @DisplayName("유효하지 않은 유니코드를 거부하고 유니코드 공백은 초안으로만 허용한다")
+    void validatesUnicodeWithoutDiscardingDraft() {
+        // given
+        HttpHeaders headers = authHeaders(applicant().getPublicId(), UserRole.APPLICANT);
+        String path = essayPath(createPosting(headers, "회사 A"));
+        String malformedQuestion = """
+                {"items":[{"question":"\\uD800","answer":"답변"}]}""";
+        String malformedAnswer = """
+                {"items":[{"question":"문항","answer":"\\uDC00"}]}""";
+        String whitespaceQuestion = """
+                {"items":[{"question":"\\u00A0\\u202F","answer":"답변"}]}""";
+        String whitespaceAnswer = """
+                {"items":[{"question":"문항","answer":"\\u00A0"}]}""";
+
+        // when & then
+        assertError(put(headers, path + "/draft", malformedQuestion), HttpStatus.BAD_REQUEST, "VALIDATION_FAILED");
+        assertError(put(headers, path, malformedAnswer), HttpStatus.BAD_REQUEST, "VALIDATION_FAILED");
+        JsonNode draft = data(put(headers, path + "/draft", whitespaceAnswer));
+        assertError(put(headers, path, whitespaceQuestion), HttpStatus.BAD_REQUEST, "VALIDATION_FAILED");
+        assertError(put(headers, path, whitespaceAnswer), HttpStatus.BAD_REQUEST, "VALIDATION_FAILED");
+        assertThat(data(get(headers, path))).isEqualTo(draft);
+    }
+
+    @Test
     @DisplayName("같은 구직자의 A·B 공고를 분리하고 타인 접근과 공용 문항 변경을 막는다")
     void isolatesPostingsAndLeavesSharedQuestionIntact() {
         // given
@@ -247,27 +282,28 @@ class ApplicantJobPostingEssayHttpTest {
         HttpHeaders headers = authHeaders(owner.getPublicId(), UserRole.APPLICANT);
         String postingId = createPosting(headers, "회사 A");
         String path = essayPath(postingId);
-        CountDownLatch ready = new CountDownLatch(2);
-        CountDownLatch start = new CountDownLatch(1);
+        ApplicantJobPostingEssayRequestDTO draft = new ApplicantJobPostingEssayRequestDTO(
+                List.of(new ApplicantJobPostingEssayRequestDTO.Item("편집 중", null)));
 
         // when & then
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
-            var draft = executor.submit(() -> {
-                ready.countDown();
-                start.await();
-                return put(headers, path + "/draft", """
-                        {"items":[{"question":"편집 중"}]}""");
+            Future<ResponseEntity<JsonNode>> finalized = new TransactionTemplate(transactionManager).execute(status -> {
+                essays.saveDraft(owner.getPublicId(), postingId, draft);
+                Integer blockerPid = jdbc.queryForObject("select pg_backend_pid()", Integer.class);
+                var request = executor.submit(() -> put(headers, path, """
+                        {"items":[{"question":"최종 질문","answer":"최종 답변"}]}"""));
+                await().atMost(Duration.ofSeconds(8)).until(() -> Boolean.TRUE.equals(jdbc.queryForObject("""
+                        select exists (
+                            select 1 from pg_stat_activity
+                            where wait_event_type = 'Lock'
+                              and ? = any(pg_blocking_pids(pid))
+                              and query like '%from applicant_job_postings%'
+                              and query like '%for %update%'
+                        )
+                        """, Boolean.class, blockerPid)));
+                assertThat(request.isDone()).isFalse();
+                return request;
             });
-            var finalized = executor.submit(() -> {
-                ready.countDown();
-                start.await();
-                return put(headers, path, """
-                        {"items":[{"question":"최종 질문","answer":"최종 답변"}]}""");
-            });
-            boolean bothReady = ready.await(5, TimeUnit.SECONDS);
-            start.countDown();
-            assertThat(bothReady).isTrue();
-            assertThat(draft.get(15, TimeUnit.SECONDS).getStatusCode()).isEqualTo(HttpStatus.OK);
             assertThat(finalized.get(15, TimeUnit.SECONDS).getStatusCode()).isEqualTo(HttpStatus.OK);
         }
         assertThat(essays.findFinalItems(owner.getPublicId(), postingId)).hasValueSatisfying(items ->
