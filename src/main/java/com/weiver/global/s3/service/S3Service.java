@@ -52,11 +52,15 @@ public class S3Service {
     );
 
     public String publicUpload(MultipartFile file, String dirName) {
-        return uploadToS3(file, dirName, publicBucket);
+        return uploadToS3(file, dirName, publicBucket, null);
     }
 
     public String privateUpload(MultipartFile file, String dirName) {
-        return uploadToS3(file, dirName, privateBucket);
+        return uploadToS3(file, dirName, privateBucket, null);
+    }
+
+    public String privateUpload(MultipartFile file, String dirName, String contentType) {
+        return uploadToS3(file, dirName, privateBucket, contentType);
     }
 
     /**
@@ -161,7 +165,7 @@ public class S3Service {
         }
     }
 
-    private String uploadToS3(MultipartFile file, String dirName, String targetBucket) {
+    private String uploadToS3(MultipartFile file, String dirName, String targetBucket, String contentType) {
         if (file == null || file.isEmpty()) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "업로드할 파일이 없습니다.");
         }
@@ -174,7 +178,7 @@ public class S3Service {
         String uniqueFileName = dirName + "/" + UUID.randomUUID() + "." + extension;
 
         ObjectMetadata metadata = ObjectMetadata.builder()
-                .contentType(file.getContentType())
+                .contentType(contentType != null ? contentType : file.getContentType())
                 .build();
 
         try (InputStream inputStream = file.getInputStream()) {

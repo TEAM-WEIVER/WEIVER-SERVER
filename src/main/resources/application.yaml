@@ -20,6 +20,9 @@ spring:
 
 server:
   port: 8080
+  tomcat:
+    # multipart 한도 초과 응답을 전송할 때 남은 본문을 읽고 버리는 상한.
+    max-swallow-size: 12MB
 
 weiver:
   matching:

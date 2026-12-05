@@ -38,7 +38,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
     private static final String AUDIO_ANSWER_PATH_SUFFIX = "/answers/audio";
     // 포트폴리오 등록(POST /api/portfolios)·교체(PATCH /api/portfolios/{portfolioId}) 경로만 해당한다.
-    private static final Pattern PORTFOLIO_UPLOAD_PATH = Pattern.compile("^/api/portfolios(/[^/]+)?$");
+    private static final Pattern PORTFOLIO_UPLOAD_PATH = Pattern.compile("^/api/(?:portfolios(?:/[^/]+)?|job-postings/[^/]+/portfolio)/?$");
 
     private final CookieProvider cookieProvider;
 
