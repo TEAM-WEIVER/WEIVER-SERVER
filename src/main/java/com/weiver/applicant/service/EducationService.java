@@ -1,6 +1,7 @@
 package com.weiver.applicant.service;
 
 import com.weiver.applicant.domain.Applicant;
+import com.weiver.applicant.domain.Resume;
 import com.weiver.applicant.domain.Education;
 import com.weiver.applicant.dto.request.post.EducationRequestDTO;
 import com.weiver.applicant.dto.request.put.EducationUpdateDetailDTO;
@@ -26,21 +27,24 @@ public class EducationService {
 
     private final EducationRepository educationRepository;
     private final ApplicantRepository applicantRepository;
+    private final ResumeService resumeService;
 
     public void saveEducationInfo(String publicId, EducationRequestDTO requestDTO) {
 
-        Applicant applicant = getApplicant(publicId);
+        // 기존 경로는 마스터 이력서에 쓴다(없으면 지연 생성).
+        Resume master = resumeService.getOrCreateMaster(getApplicant(publicId));
 
-        List<Education> educationList = requestDTO.toEntityList(applicant);
+        List<Education> educationList = requestDTO.toEntityList(master);
 
         educationRepository.saveAll(educationList);
     }
 
 
     public void updateEducationInfo(String publicId, EducationUpdateRequestDTO requestDTO) {
-        Applicant applicant = getApplicant(publicId);
+        // 목록·삭제 범위·소유 확인을 마스터 이력서 항목으로 좁힌다. 공고별 이력서 항목 ID는 NOT_FOUND다.
+        Resume master = resumeService.getOrCreateMaster(getApplicant(publicId));
 
-        List<Education> existingEducations = educationRepository.findAllByApplicant(applicant);
+        List<Education> existingEducations = educationRepository.findAllByResumeOrderByEducationIdAsc(master);
 
         // DTO 에서 수정 대상만 추출
         Set<Long> requestEducationIds = requestDTO.educationList().stream()
@@ -60,7 +64,7 @@ public class EducationService {
         for (EducationUpdateDetailDTO detailDTO : requestDTO.educationList()) {
             // educationId 가 없으면 새로운 값 추가
             if (detailDTO.educationId() == null) {
-                toSave.add(detailDTO.toEntity(applicant));
+                toSave.add(detailDTO.toEntity(master));
             } else {
                 Education existingEducation = existingEducations.stream()
                         .filter(education -> education.getEducationId().equals(detailDTO.educationId()))

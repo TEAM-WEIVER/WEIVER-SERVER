@@ -61,6 +61,7 @@ public enum ErrorCode {
 
     // ===================== RESUME =====================
     RESUME_NOT_FOUND("RESUME_NOT_FOUND", HttpStatus.NOT_FOUND, "이력서를 찾을 수 없습니다."),
+    RESUME_ALREADY_EXISTS("RESUME_ALREADY_EXISTS", HttpStatus.CONFLICT, "이미 이 공고의 이력서가 있습니다."),
     EDUCATION_NOT_FOUND("EDUCATION_NOT_FOUND", HttpStatus.NOT_FOUND, "학력 정보를 찾을 수 없습니다."),
     CERTIFICATION_NOT_FOUND("CERTIFICATION_NOT_FOUND", HttpStatus.NOT_FOUND, "자격증 정보를 찾을 수 없습니다."),
     AWARD_NOT_FOUND("AWARD_NOT_FOUND", HttpStatus.NOT_FOUND, "수상 이력을 찾을 수 없습니다."),

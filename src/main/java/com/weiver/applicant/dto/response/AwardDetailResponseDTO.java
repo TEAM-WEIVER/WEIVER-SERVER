@@ -16,14 +16,18 @@ public record AwardDetailResponseDTO(
         String awardDate,
 
         @Schema(description = "발급 기관", example = "한국인터넷진흥원(KISA)")
-        String issuer
+        String issuer,
+
+        @Schema(description = "수상 설명 (기존 데이터면 null)", example = "교내 해커톤 1위", nullable = true)
+        String description
 ) {
     public static AwardDetailResponseDTO from(Award award){
         return new AwardDetailResponseDTO(
                 award.getAwardId(),
                 award.getAwardName(),
                 award.getAwardDate() != null ? award.getAwardDate().toString() : null, // 💡 방어 로직 추가
-                award.getIssuer()
+                award.getIssuer(),
+                award.getDescription()
         );
     }
 }

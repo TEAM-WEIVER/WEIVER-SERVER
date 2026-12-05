@@ -1,6 +1,7 @@
 package com.weiver.applicant.service;
 
 import com.weiver.applicant.domain.Applicant;
+import com.weiver.applicant.domain.Resume;
 import com.weiver.applicant.domain.Certificate;
 import com.weiver.applicant.dto.request.post.CertificateRequestDTO;
 import com.weiver.applicant.dto.request.put.CertificateUpdateDetailDTO;
@@ -26,19 +27,22 @@ public class CertificateService {
 
     private final CertificateRepository certificateRepository;
     private final ApplicantRepository applicantRepository;
+    private final ResumeService resumeService;
 
     public void saveCertificateInfo(String publicId, CertificateRequestDTO requestDTO) {
-        Applicant applicant = getApplicant(publicId);
-        List<Certificate> certificateList = requestDTO.toEntityList(applicant);
+        // 기존 경로는 마스터 이력서에 쓴다(없으면 지연 생성).
+        Resume master = resumeService.getOrCreateMaster(getApplicant(publicId));
+        List<Certificate> certificateList = requestDTO.toEntityList(master);
 
         certificateRepository.saveAll(certificateList);
     }
 
 
     public void updateCertificateInfo(String publicId, CertificateUpdateRequestDTO requestDTO) {
-        Applicant applicant = getApplicant(publicId);
+        // 목록·삭제 범위·소유 확인을 마스터 이력서 항목으로 좁힌다. 공고별 이력서 항목 ID는 NOT_FOUND다.
+        Resume master = resumeService.getOrCreateMaster(getApplicant(publicId));
 
-        List<Certificate> existingCertificates = certificateRepository.findAllByApplicant(applicant);
+        List<Certificate> existingCertificates = certificateRepository.findAllByResumeOrderByCertificateIdAsc(master);
 
         Set<Long> requestCertificateIds = requestDTO.certificateList().stream()
                 .map(CertificateUpdateDetailDTO::certificateId)
@@ -53,7 +57,7 @@ public class CertificateService {
         List<Certificate> toSave = new ArrayList<>();
         for(CertificateUpdateDetailDTO detailDTO : requestDTO.certificateList()) {
             if(detailDTO.certificateId() == null) {
-                toSave.add(detailDTO.toEntity(applicant));
+                toSave.add(detailDTO.toEntity(master));
             } else {
                 Certificate existingCertificate = existingCertificates.stream()
                         .filter(certificate -> certificate.getCertificateId().equals(detailDTO.certificateId()))

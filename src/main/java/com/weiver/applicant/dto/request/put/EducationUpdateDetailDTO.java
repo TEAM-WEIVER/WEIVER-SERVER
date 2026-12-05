@@ -1,7 +1,7 @@
 package com.weiver.applicant.dto.request.put;
 
 import com.fasterxml.jackson.annotation.JsonFormat;
-import com.weiver.applicant.domain.Applicant;
+import com.weiver.applicant.domain.Resume;
 import com.weiver.applicant.domain.Education;
 import com.weiver.applicant.type.Degree;
 import com.weiver.applicant.type.Status;
@@ -49,9 +49,10 @@ public record EducationUpdateDetailDTO(
                 allowableValues = {"GRADUATED", "LEAVE_OF_ABSENCE", "GRADUATION_POSTPONED", "ACTIVE"})
         @NotNull(message = "학력 상태는 필수 입력값입니다.")
         Status status) {
-    public Education toEntity(Applicant applicant){
+    public Education toEntity(Resume resume){
         return Education.builder()
-                .applicant(applicant)
+                .resume(resume)
+                .applicant(resume.getApplicant())
                 .degree(degreeType)
                 .schoolName(schoolName)
                 .major(major)

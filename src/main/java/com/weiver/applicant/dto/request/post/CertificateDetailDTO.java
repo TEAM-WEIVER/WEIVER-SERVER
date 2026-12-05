@@ -1,7 +1,7 @@
 package com.weiver.applicant.dto.request.post;
 
 
-import com.weiver.applicant.domain.Applicant;
+import com.weiver.applicant.domain.Resume;
 import com.weiver.applicant.domain.Certificate;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -23,12 +23,13 @@ public record CertificateDetailDTO (
         @Schema(description = "발급 기관", example = "한국데이터산업진흥원")
         @NotBlank(message = "발급 기관은 필수 입력값입니다.")
         String issuer){
-    public Certificate toEntity(Applicant applicant){
+    public Certificate toEntity(Resume resume){
         return Certificate.builder()
                 .acquisitionDate(this.acquisitionDate)
                 .certificateName(this.certificateName)
                 .issuer(this.issuer)
-                .applicant(applicant)
+                .resume(resume)
+                .applicant(resume.getApplicant())
                 .build();
     }
 }

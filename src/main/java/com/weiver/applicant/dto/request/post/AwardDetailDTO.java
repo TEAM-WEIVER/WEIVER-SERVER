@@ -1,7 +1,7 @@
 package com.weiver.applicant.dto.request.post;
 
 
-import com.weiver.applicant.domain.Applicant;
+import com.weiver.applicant.domain.Resume;
 import com.weiver.applicant.domain.Award;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotBlank;
@@ -23,12 +23,13 @@ public record AwardDetailDTO (
         @Schema(description = "발급 기관", example = "한국인터넷진흥원장")
         @NotBlank(message = "발급 기관은 필수 입력값입니다.")
         String issuer){
-    public Award toEntity(Applicant applicant){
+    public Award toEntity(Resume resume){
         return Award.builder()
                 .awardDate(this.awardDate)
                 .awardName(this.awardName)
                 .issuer(this.issuer)
-                .applicant(applicant)
+                .resume(resume)
+                .applicant(resume.getApplicant())
                 .build();
     }
 }

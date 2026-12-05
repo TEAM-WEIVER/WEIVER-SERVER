@@ -7,9 +7,11 @@ import com.weiver.analysis.event.ApplicantAnalysisEventService;
 import com.weiver.applicant.domain.Applicant;
 import com.weiver.applicant.domain.ApplicantAnalysisSubmission;
 import com.weiver.applicant.domain.Education;
+import com.weiver.applicant.domain.Resume;
 import com.weiver.applicant.repository.ApplicantAnalysisSubmissionRepository;
 import com.weiver.applicant.repository.ApplicantRepository;
 import com.weiver.applicant.repository.EducationRepository;
+import com.weiver.applicant.repository.ResumeRepository;
 import com.weiver.applicant.type.AnalysisSubmissionStatus;
 import com.weiver.applicant.type.Degree;
 import com.weiver.applicant.type.Status;
@@ -107,6 +109,7 @@ class ApplicantSubmitConcurrencyTest {
     @Autowired private ApplicantRepository applicantRepository;
     @Autowired private ApplicantAnalysisSubmissionRepository submissionRepository;
     @Autowired private EducationRepository educationRepository;
+    @Autowired private ResumeRepository resumeRepository;
     @Autowired private EssayQuestionRepository essayQuestionRepository;
     @Autowired private EssayAnswerRepository essayAnswerRepository;
     @Autowired private PortfolioRepository portfolioRepository;
@@ -122,6 +125,7 @@ class ApplicantSubmitConcurrencyTest {
         essayAnswerRepository.deleteAllInBatch();
         essayQuestionRepository.deleteAllInBatch();
         educationRepository.deleteAllInBatch();
+        resumeRepository.deleteAllInBatch();
         applicantRepository.deleteAllInBatch();
     }
 
@@ -244,9 +248,11 @@ class ApplicantSubmitConcurrencyTest {
                 .phoneNumber("010-1234-5678")
                 .birthday(LocalDate.of(2000, 1, 1))
                 .build());
+        // 이력서 완료 여부와 분석 스냅샷은 마스터 이력서 항목만 본다.
+        Resume master = resumeRepository.save(Resume.master(applicant));
         educationRepository.save(Education.builder()
                 .degree(Degree.BACHELOR).schoolName("한양대학교").major("컴퓨터공학")
-                .startDate(YearMonth.of(2021, 3)).status(Status.ACTIVE).applicant(applicant).build());
+                .startDate(YearMonth.of(2021, 3)).status(Status.ACTIVE).applicant(applicant).resume(master).build());
         EssayQuestion question = essayQuestionRepository.save(EssayQuestion.builder()
                 .sequence(1).maxLength(1000).question("지원 동기").build());
         essayAnswerRepository.save(EssayAnswer.builder()

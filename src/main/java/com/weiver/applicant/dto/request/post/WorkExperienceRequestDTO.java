@@ -2,7 +2,7 @@ package com.weiver.applicant.dto.request.post;
 
 
 import com.fasterxml.jackson.annotation.JsonProperty;
-import com.weiver.applicant.domain.Applicant;
+import com.weiver.applicant.domain.Resume;
 import com.weiver.applicant.domain.WorkExperience;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.Valid;
@@ -16,9 +16,9 @@ public record WorkExperienceRequestDTO (
         @Valid @NotNull
         @JsonProperty("WorkExperienceDTO")
         List<WorkExperienceDetailDTO> workExperiences){
-    public List<WorkExperience> toEntityList(Applicant applicant){
+    public List<WorkExperience> toEntityList(Resume resume){
         return this.workExperiences().stream()
-            .map(workExperienceDetailDTO -> workExperienceDetailDTO.toEntity(applicant))
+            .map(workExperienceDetailDTO -> workExperienceDetailDTO.toEntity(resume))
             .toList();
     }
 }

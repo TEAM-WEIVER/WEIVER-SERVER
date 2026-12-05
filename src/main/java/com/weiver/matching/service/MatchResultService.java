@@ -80,10 +80,10 @@ public class MatchResultService {
 
         Applicant applicant = getApplicant(applicantPublicId);
 
-        List<Education> educations = educationRepository.findAllByApplicant(applicant);
-        List<Award> awards = awardRepository.findAllByApplicant(applicant);
-        List<WorkExperience> workExperiences = workExperienceRepository.findAllByApplicantOrderByStartDateDesc(applicant);
-        List<Certificate> certificates = certificateRepository.findAllByApplicant(applicant);
+        List<Education> educations = educationRepository.findAllInMasterByApplicant(applicant);
+        List<Award> awards = awardRepository.findAllInMasterByApplicant(applicant);
+        List<WorkExperience> workExperiences = workExperienceRepository.findAllInMasterByApplicantOrderByStartDateDesc(applicant);
+        List<Certificate> certificates = certificateRepository.findAllInMasterByApplicant(applicant);
 
         return new ApplicantInfoResponseDTO(
                 ApplicantDetailResponseDTO.from(applicant),

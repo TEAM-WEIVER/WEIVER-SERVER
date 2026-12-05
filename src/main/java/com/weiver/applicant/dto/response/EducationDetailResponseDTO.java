@@ -28,7 +28,10 @@ public record EducationDetailResponseDTO(
         String endDate,
 
         @Schema(description = "재학 상태 (예: ACTIVE, GRADUATED 등)", example = "ACTIVE")
-        String status
+        String status,
+
+        @Schema(description = "학점 만점 (4.3 또는 4.5, 입력하지 않았거나 기존 데이터면 null)", example = "4.5", nullable = true)
+        Double gpaScale
 ) {
     public static EducationDetailResponseDTO from(Education education) {
         return new EducationDetailResponseDTO(
@@ -39,7 +42,8 @@ public record EducationDetailResponseDTO(
                 education.getGpa() != null ? education.getGpa().doubleValue() : null,
                 education.getStartDate().toString(),
                 education.getEndDate() != null ? education.getEndDate().toString() : null,
-                education.getStatus().name()
+                education.getStatus().name(),
+                education.getGpaScale() != null ? education.getGpaScale().doubleValue() : null
         );
     }
 }

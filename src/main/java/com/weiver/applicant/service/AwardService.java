@@ -1,6 +1,7 @@
 package com.weiver.applicant.service;
 
 import com.weiver.applicant.domain.Applicant;
+import com.weiver.applicant.domain.Resume;
 import com.weiver.applicant.domain.Award;
 import com.weiver.applicant.dto.request.post.AwardRequestDTO;
 import com.weiver.applicant.dto.request.put.AwardUpdateDetailDTO;
@@ -25,20 +26,23 @@ import java.util.stream.Collectors;
 public class AwardService {
     private final AwardRepository awardRepository;
     private final ApplicantRepository applicantRepository;
+    private final ResumeService resumeService;
 
     public void saveAwardInfo(String publicId, AwardRequestDTO requestDTO) {
-        Applicant applicant = getApplicant(publicId);
+        // 기존 경로는 마스터 이력서에 쓴다(없으면 지연 생성).
+        Resume master = resumeService.getOrCreateMaster(getApplicant(publicId));
 
-        List<Award> awardList = requestDTO.toEntityList(applicant);
+        List<Award> awardList = requestDTO.toEntityList(master);
 
         awardRepository.saveAll(awardList);
     }
 
 
     public void updateAwardInfo(String publicId, AwardUpdateRequestDTO requestDTO) {
-        Applicant applicant = getApplicant(publicId);
+        // 목록·삭제 범위·소유 확인을 마스터 이력서 항목으로 좁힌다. 공고별 이력서 항목 ID는 NOT_FOUND다.
+        Resume master = resumeService.getOrCreateMaster(getApplicant(publicId));
 
-        List<Award> existingAwards = awardRepository.findAllByApplicant(applicant);
+        List<Award> existingAwards = awardRepository.findAllByResumeOrderByAwardIdAsc(master);
 
         // DTO 에서 수정 대상만 추출
         Set<Long> requestAwardIds = requestDTO.awardList().stream()
@@ -55,7 +59,7 @@ public class AwardService {
         List<Award> toSave = new ArrayList<>();
         for(AwardUpdateDetailDTO detailDTO : requestDTO.awardList()) {
             if(detailDTO.awardId() == null) {
-                toSave.add(detailDTO.toEntity(applicant));
+                toSave.add(detailDTO.toEntity(master));
             } else {
                 Award existingAward = existingAwards.stream()
                         .filter(award -> award.getAwardId().equals(detailDTO.awardId()))

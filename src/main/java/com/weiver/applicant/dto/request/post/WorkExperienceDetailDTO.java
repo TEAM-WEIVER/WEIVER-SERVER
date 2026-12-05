@@ -1,7 +1,8 @@
 package com.weiver.applicant.dto.request.post;
 
-import com.weiver.applicant.domain.Applicant;
+import com.weiver.applicant.domain.Resume;
 import com.weiver.applicant.domain.WorkExperience;
+import com.weiver.applicant.type.EmploymentStatus;
 import com.weiver.applicant.type.EmploymentType;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotBlank;
@@ -39,16 +40,18 @@ public record WorkExperienceDetailDTO (
         @Schema(description = "해당 경력 활용 할건지의 여부", example = "true")
         @NotNull(message = "경력 여부는 필수 입력값입니다.")
         Boolean isRecognized){
-    public WorkExperience toEntity(Applicant applicant){
+    public WorkExperience toEntity(Resume resume){
         return WorkExperience.builder()
             .companyName(this.companyName())
             .startDate(this.startDate())
             .endDate(this.endDate)
             .employmentType(this.employmentType())
+            .employmentStatus(EmploymentStatus.fromEndDate(this.endDate()))
             .position(this.position())
             .duties(this.duties())
             .isRecognized(this.isRecognized())
-            .applicant(applicant)
+            .resume(resume)
+            .applicant(resume.getApplicant())
             .build();
     }
 }

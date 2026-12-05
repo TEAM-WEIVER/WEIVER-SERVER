@@ -83,10 +83,10 @@ public class ApplicantService {
     public ApplicantInfoResponseDTO searchApplicant(String publicId) {
         Applicant applicant = getApplicant(publicId);
 
-        List<Education> educations = educationRepository.findAllByApplicant(applicant);
-        List<Award> awards = awardRepository.findAllByApplicant(applicant);
-        List<WorkExperience> workExperiences = workExperienceRepository.findAllByApplicantOrderByStartDateDesc(applicant);
-        List<Certificate> certificates = certificateRepository.findAllByApplicant(applicant);
+        List<Education> educations = educationRepository.findAllInMasterByApplicant(applicant);
+        List<Award> awards = awardRepository.findAllInMasterByApplicant(applicant);
+        List<WorkExperience> workExperiences = workExperienceRepository.findAllInMasterByApplicantOrderByStartDateDesc(applicant);
+        List<Certificate> certificates = certificateRepository.findAllInMasterByApplicant(applicant);
 
         ApplicantDetailResponseDTO applicantDTO = ApplicantDetailResponseDTO.from(applicant);
 
@@ -217,10 +217,10 @@ public class ApplicantService {
                 && StringUtils.hasText(applicant.getPhoneNumber())
                 && applicant.getBirthday() != null;
 
-        boolean resumeDetailCompleted = educationRepository.existsByApplicant(applicant)
-                || workExperienceRepository.existsByApplicant(applicant)
-                || certificateRepository.existsByApplicant(applicant)
-                || awardRepository.existsByApplicant(applicant);
+        boolean resumeDetailCompleted = educationRepository.existsInMasterByApplicant(applicant)
+                || workExperienceRepository.existsInMasterByApplicant(applicant)
+                || certificateRepository.existsInMasterByApplicant(applicant)
+                || awardRepository.existsInMasterByApplicant(applicant);
 
         return basicInfoCompleted && resumeDetailCompleted;
     }
