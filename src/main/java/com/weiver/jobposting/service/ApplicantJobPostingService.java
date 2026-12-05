@@ -10,6 +10,7 @@ import com.weiver.jobposting.dto.response.ApplicantJobPostingResponseDTO;
 import com.weiver.jobposting.repository.ApplicantJobPostingRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
@@ -45,4 +46,12 @@ public class ApplicantJobPostingService {
         return repository.findByPublicIdAndApplicant_PublicIdAndApplicant_DeletedFalse(postingPublicId, applicantPublicId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.JOB_POSTING_NOT_FOUND));
     }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public ApplicantJobPosting requireOwnedPostingForUpdate(String applicantPublicId, String postingPublicId) {
+        ApplicantJobPosting posting = requireOwnedPosting(applicantPublicId, postingPublicId);
+        return repository.findLockedByJobPostingId(posting.getJobPostingId())
+                .orElseThrow(() -> new BusinessException(ErrorCode.JOB_POSTING_NOT_FOUND));
+    }
+
 }
