@@ -44,7 +44,6 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         paths.addAll(WhiteListConfig.swaggerWhitelist());
         paths.addAll(WhiteListConfig.authWhitelist());
         paths.addAll(WhiteListConfig.applicantAuthWhitelist());
-        paths.addAll(WhiteListConfig.companyAuthWhitelist());
         paths.addAll(WhiteListConfig.serverWhitelist());
         return List.copyOf(paths);
     }
@@ -86,6 +85,9 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
             String publicId = jwtTokenProvider.getPublicId(accessToken);
             UserRole userRole = jwtTokenProvider.getRole(accessToken);
+            if (userRole != UserRole.APPLICANT) {
+                throw new BusinessException(ErrorCode.FORBIDDEN);
+            }
             long tokenVersion = jwtTokenProvider.getTokenVersion(accessToken);
 
             long currentTokenVersion = tokenVersionRepository.getCurrentVersion(publicId, userRole);

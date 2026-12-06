@@ -20,7 +20,6 @@ import com.weiver.global.security.jwt.JwtTokenProvider;
 import com.weiver.global.security.jwt.repository.BlacklistTokenRepository;
 import com.weiver.global.security.jwt.repository.TokenVersionRepository;
 import com.weiver.jobposting.service.ApplicantJobPostingService;
-import com.weiver.jobposting.service.JobPostingService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -31,14 +30,18 @@ import org.springframework.boot.test.context.TestComponent;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.ComponentScan;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.FilterType;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 import org.springframework.http.*;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.web.bind.annotation.RestController;
 import org.testcontainers.containers.PostgreSQLContainer;
 
 import java.net.HttpCookie;
+import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -69,8 +72,14 @@ class ApplicantJobPostingHttpTest {
     @EnableAutoConfiguration
     @EntityScan("com.weiver")
     @EnableJpaRepositories("com.weiver")
-    @Import({ApplicantJobPostingController.class, ApplicantJobPostingService.class, ApplicantProvider.class,
-            JobPostingController.class, GlobalExceptionHandler.class, CookieProvider.class,
+    @ComponentScan(basePackages = {"com.weiver.company.controller", "com.weiver.dashboard.controller",
+            "com.weiver.jobposting.controller", "com.weiver.matching.controller"},
+            useDefaultFilters = false, includeFilters = @ComponentScan.Filter(RestController.class))
+    @ComponentScan(basePackages = "com.weiver.auth.controller", useDefaultFilters = false,
+            includeFilters = @ComponentScan.Filter(type = FilterType.REGEX,
+                    pattern = "com[.]weiver[.]auth[.]controller[.]CompanyAuthController"))
+    @Import({ApplicantJobPostingService.class, ApplicantProvider.class,
+            GlobalExceptionHandler.class, CookieProvider.class,
             JpaAuditingConfig.class, QueryDslConfig.class, SecurityConfig.class, CorsConfig.class,
             SwaggerConfig.class, CsrfCookieFilter.class, JwtAuthenticationFilter.class, JwtTokenProvider.class,
             BearerTokenResolver.class, SecurityErrorResponseWriter.class})
@@ -98,8 +107,6 @@ class ApplicantJobPostingHttpTest {
     @MockitoBean
     private TokenVersionRepository tokenVersions;
 
-    @MockitoBean
-    private JobPostingService companyPostingService;
 
     @Test
     @DisplayName("실제 HTTP와 PostgreSQL에서 URL 없는 등록, 공고별 상세 및 소유자 격리를 확인한다")
@@ -168,7 +175,7 @@ class ApplicantJobPostingHttpTest {
                 {"companyName":"회사","positionName":"백엔드"}
                 """), HttpStatus.BAD_REQUEST, "VALIDATION_FAILED");
         assertError(get(new HttpHeaders(), POSTINGS), HttpStatus.UNAUTHORIZED, "UNAUTHORIZED");
-        assertError(get(companyHeaders, POSTINGS + "/invalid-id"), HttpStatus.BAD_REQUEST, "BIND_FAILED");
+        assertError(get(companyHeaders, POSTINGS + "/invalid-id"), HttpStatus.FORBIDDEN, "FORBIDDEN");
         assertError(get(companyHeaders, POSTINGS), HttpStatus.FORBIDDEN, "FORBIDDEN");
         assertError(post(companyHeaders, """
                 {"companyName":"회사","positionName":"백엔드","description":"공고 내용"}
@@ -176,8 +183,8 @@ class ApplicantJobPostingHttpTest {
     }
 
     @Test
-    @DisplayName("OpenAPI 문서에서 구직자와 기업 상세 경로를 서로 다른 문서로 제공한다")
-    void separatesOpenApiPaths() {
+    @DisplayName("OpenAPI 문서에 구직자 공고를 제공하고 기업 공고 그룹을 종료한다")
+    void documentsOnlyApplicantPostingPaths() {
         for (String path : new String[]{"/v3/api-docs", "/v3/api-docs/weiver"}) {
             ResponseEntity<JsonNode> response = get(new HttpHeaders(), path);
             assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -186,14 +193,27 @@ class ApplicantJobPostingHttpTest {
             assertThat(paths.has("/api/job-postings/{jdId}")).isFalse();
         }
 
-        ResponseEntity<JsonNode> response = get(new HttpHeaders(), "/v3/api-docs/company-job-postings");
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        JsonNode paths = response.getBody().path("paths");
-        assertThat(paths.has("/api/job-postings/{postingPublicId}")).isFalse();
-        assertThat(paths.path("/api/job-postings/{jdId}").has("get")).isTrue();
-        assertThat(paths.path("/api/job-postings/{jdId}").has("put")).isTrue();
-        assertThat(paths.path("/api/job-postings/{jdId}").has("delete")).isTrue();
-        assertThat(paths.path("/api/companies/job-postings").has("post")).isTrue();
+        var swagger = get(new HttpHeaders(), "/v3/api-docs/swagger-config");
+        assertThat(swagger.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(swagger.getBody().path("urls")).extracting(entry -> entry.path("name").asText())
+                .containsExactly("weiver");
+    }
+
+    @Test
+    @DisplayName("유효한 구직자 토큰·CSRF로도 종료된 기업 HTTP 경로에 접근할 수 없다")
+    void retiredCompanyRoutesAreAbsent() {
+        var owner = applicants.save(Applicant.builder().email("retired-company-route-check@example.test").build());
+        var headers = authHeaders(owner.getPublicId(), UserRole.APPLICANT);
+        for (String path : List.of("/api/companies/me", "/api/dashboards/company", "/api/dashboards/job-postings",
+                "/api/dashboards/notifications", "/api/job-postings/42", "/api/job-postings/42/applicants",
+                "/api/job-postings/42/applicants/some-user/reports/card-summary")) {
+            assertError(get(headers, path), HttpStatus.NOT_FOUND, "NOT_FOUND");
+        }
+        for (String path : List.of("/api/auth/companies/login", "/api/companies/job-postings",
+                "/api/job-postings/42/applicants/some-user/mail")) {
+            assertError(http.exchange(path, HttpMethod.POST, new HttpEntity<>("{}", headers), JsonNode.class),
+                    HttpStatus.NOT_FOUND, "NOT_FOUND");
+        }
     }
 
     private HttpHeaders authHeaders(String publicId, UserRole role) {

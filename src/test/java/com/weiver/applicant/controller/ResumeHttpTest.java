@@ -22,9 +22,7 @@ import com.weiver.global.security.jwt.JwtTokenProvider;
 import com.weiver.global.security.jwt.repository.BlacklistTokenRepository;
 import com.weiver.global.security.jwt.repository.TokenVersionRepository;
 import com.weiver.jobposting.controller.ApplicantJobPostingController;
-import com.weiver.jobposting.controller.JobPostingController;
 import com.weiver.jobposting.service.ApplicantJobPostingService;
-import com.weiver.jobposting.service.JobPostingService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -78,7 +76,7 @@ class ResumeHttpTest {
     @EnableJpaRepositories("com.weiver")
     @Import({MasterResumeController.class, ApplicationResumeController.class, ResumeService.class,
             ResumeItemService.class, ApplicantJobPostingController.class, ApplicantJobPostingService.class,
-            ApplicantProvider.class, JobPostingController.class, GlobalExceptionHandler.class, CookieProvider.class,
+            ApplicantProvider.class, GlobalExceptionHandler.class, CookieProvider.class,
             JpaAuditingConfig.class, QueryDslConfig.class, SecurityConfig.class, CorsConfig.class,
             SwaggerConfig.class, CsrfCookieFilter.class, JwtAuthenticationFilter.class, JwtTokenProvider.class,
             BearerTokenResolver.class, SecurityErrorResponseWriter.class})
@@ -97,7 +95,6 @@ class ResumeHttpTest {
 
     @MockitoBean private BlacklistTokenRepository blacklist;
     @MockitoBean private TokenVersionRepository tokenVersions;
-    @MockitoBean private JobPostingService companyPostingService;
 
     @Test
     @DisplayName("V7: 공고 A·B 등록 → 마스터 항목 추가 → A는 MASTER 복사, B는 EMPTY → 재생성 409 → 항목 POST/PATCH/DELETE → 타인 404 → 마스터·A·B 독립")

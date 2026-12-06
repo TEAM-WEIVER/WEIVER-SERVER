@@ -28,11 +28,9 @@ import com.weiver.interview.service.InterviewFlowService;
 import com.weiver.interview.service.InterviewHistoryService;
 import com.weiver.interview.type.InterviewSessionStatus;
 import com.weiver.jobposting.controller.ApplicantJobPostingController;
-import com.weiver.jobposting.controller.JobPostingController;
 import com.weiver.jobposting.domain.ApplicantJobPosting;
 import com.weiver.jobposting.repository.ApplicantJobPostingRepository;
 import com.weiver.jobposting.service.ApplicantJobPostingService;
-import com.weiver.jobposting.service.JobPostingService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -93,7 +91,7 @@ class PostingInterviewHttpTest {
     @EnableJpaRepositories("com.weiver")
     @Import({PostingInterviewController.class, InterviewController.class, InterviewHistoryService.class,
             ApplicantJobPostingController.class, ApplicantJobPostingService.class, ApplicantProvider.class,
-            JobPostingController.class, GlobalExceptionHandler.class, CookieProvider.class,
+            GlobalExceptionHandler.class, CookieProvider.class,
             JpaAuditingConfig.class, QueryDslConfig.class, SecurityConfig.class, CorsConfig.class,
             SwaggerConfig.class, CsrfCookieFilter.class, JwtAuthenticationFilter.class, JwtTokenProvider.class,
             BearerTokenResolver.class, SecurityErrorResponseWriter.class})
@@ -116,7 +114,6 @@ class PostingInterviewHttpTest {
 
     @MockitoBean private BlacklistTokenRepository blacklist;
     @MockitoBean private TokenVersionRepository tokenVersions;
-    @MockitoBean private JobPostingService companyPostingService;
     @MockitoBean private InterviewFlowService interviewFlowService;
     @MockitoBean private InterviewAnswerVoiceService interviewAnswerVoiceService;
 
