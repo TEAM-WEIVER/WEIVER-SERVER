@@ -2,81 +2,6 @@ package com.weiver.interview.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.weiver.applicant.type.ApplicantStatus;
-import com.weiver.auth.controller.ApplicantAuthController;
-import com.weiver.auth.controller.AuthController;
-import com.weiver.auth.repository.ApplicantEmailSendLimitRepository;
-import com.weiver.auth.repository.ApplicantEmailVerificationRepository;
-import com.weiver.auth.repository.ApplicantPasswordReauthTokenRepository;
-import com.weiver.auth.repository.ApplicantSignupTokenRepository;
-import com.weiver.auth.repository.LoginAttemptRepository;
-import com.weiver.auth.service.ApplicantAuthService;
-import com.weiver.auth.service.ApplicantVerificationCodeGenerator;
-import com.weiver.auth.service.AuthServiceImpl;
-import com.weiver.auth.service.EmailVerificationService;
-import com.weiver.global.common.UserRole;
-import com.weiver.global.config.CorsConfig;
-import com.weiver.global.config.JpaAuditingConfig;
-import com.weiver.global.config.QueryDslConfig;
-import com.weiver.global.config.RedisConfig;
-import com.weiver.global.config.SecurityConfig;
-import com.weiver.global.config.WebSocketConfig;
-import com.weiver.global.event.config.RabbitMessageConfig;
-import com.weiver.global.event.config.RabbitMqProperties;
-import com.weiver.global.event.config.RabbitTopologyConfig;
-import com.weiver.global.event.consumer.DomainEventDispatcher;
-import com.weiver.global.event.consumer.DomainEventListener;
-import com.weiver.global.event.util.EventRoutingKeys;
-import com.weiver.global.event.validation.EventEnvelopeValidator;
-import com.weiver.global.exception.handler.GlobalExceptionHandler;
-import com.weiver.global.security.cookie.CookieProvider;
-import com.weiver.global.security.cookie.RefreshTokenCookieResolver;
-import com.weiver.global.security.csrf.CsrfCookieFilter;
-import com.weiver.global.security.handler.SecurityErrorResponseWriter;
-import com.weiver.global.security.jwt.BearerTokenResolver;
-import com.weiver.global.security.jwt.JwtAuthenticationFilter;
-import com.weiver.global.security.jwt.JwtTokenProvider;
-import com.weiver.global.security.jwt.repository.BlacklistTokenRepository;
-import com.weiver.global.security.jwt.repository.RefreshTokenRepository;
-import com.weiver.global.security.jwt.repository.TokenVersionRepository;
-import com.weiver.global.security.websocket.WebSocketAuthChannelInterceptor;
-import com.weiver.global.speech.config.SpeechProperties;
-import com.weiver.global.speech.config.SpeechTtsExecutor;
-import com.weiver.global.speech.service.SpeechSynthesizer;
-import com.weiver.interview.controller.InterviewController;
-import com.weiver.interview.controller.PostingInterviewController;
-import com.weiver.interview.event.handler.InterviewQuestionGeneratedHandler;
-import com.weiver.interview.event.handler.InterviewReportCompletedHandler;
-import com.weiver.interview.event.handler.InterviewTranscriptSavedHandler;
-import com.weiver.interview.websocket.InterviewWebSocketController;
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
-import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
-import org.springframework.boot.autoconfigure.domain.EntityScan;
-import org.springframework.boot.context.properties.EnableConfigurationProperties;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestComponent;
-import org.springframework.boot.test.web.client.TestRestTemplate;
-import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.context.annotation.Configuration;
-import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpMethod;
-import org.springframework.http.HttpStatus;
-import org.springframework.messaging.converter.MappingJackson2MessageConverter;
-import org.springframework.messaging.simp.stomp.*;
-import org.springframework.messaging.simp.user.SimpUserRegistry;
-import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.web.socket.WebSocketHttpHeaders;
-import org.springframework.web.socket.client.standard.StandardWebSocketClient;
-import org.springframework.web.socket.messaging.WebSocketStompClient;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.RabbitMQContainer;
-
-import java.lang.reflect.Type;
-import java.net.HttpCookie;
-import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.TimeUnit;
 import com.weiver.analysis.domain.TechnicalSkillReport;
 import com.weiver.analysis.event.ApplicantAnalysisEventService;
 import com.weiver.analysis.repository.TechnicalSkillReportRepository;
@@ -96,19 +21,62 @@ import com.weiver.applicant.service.ApplicantProvider;
 import com.weiver.applicant.service.ResumeItemService;
 import com.weiver.applicant.service.ResumeScope;
 import com.weiver.applicant.service.ResumeService;
+import com.weiver.applicant.type.ApplicantStatus;
 import com.weiver.applicant.type.Degree;
 import com.weiver.applicant.type.ResumeSource;
 import com.weiver.applicant.type.Status;
+import com.weiver.auth.controller.ApplicantAuthController;
+import com.weiver.auth.controller.AuthController;
+import com.weiver.auth.repository.ApplicantEmailSendLimitRepository;
+import com.weiver.auth.repository.ApplicantEmailVerificationRepository;
+import com.weiver.auth.repository.ApplicantPasswordReauthTokenRepository;
+import com.weiver.auth.repository.ApplicantSignupTokenRepository;
+import com.weiver.auth.repository.LoginAttemptRepository;
+import com.weiver.auth.service.ApplicantAuthService;
+import com.weiver.auth.service.ApplicantVerificationCodeGenerator;
+import com.weiver.auth.service.AuthServiceImpl;
+import com.weiver.auth.service.EmailVerificationService;
 import com.weiver.essay.dto.request.ApplicantJobPostingEssayRequestDTO;
 import com.weiver.essay.service.ApplicantJobPostingEssayService;
+import com.weiver.global.common.UserRole;
+import com.weiver.global.config.CorsConfig;
+import com.weiver.global.config.JpaAuditingConfig;
+import com.weiver.global.config.QueryDslConfig;
+import com.weiver.global.config.RedisConfig;
+import com.weiver.global.config.SecurityConfig;
+import com.weiver.global.config.WebSocketConfig;
+import com.weiver.global.event.config.RabbitMessageConfig;
+import com.weiver.global.event.config.RabbitMqProperties;
+import com.weiver.global.event.config.RabbitTopologyConfig;
+import com.weiver.global.event.consumer.DomainEventDispatcher;
+import com.weiver.global.event.consumer.DomainEventListener;
 import com.weiver.global.event.dto.EventEnvelope;
 import com.weiver.global.event.dto.EventType;
 import com.weiver.global.event.publisher.DomainEventPublisher;
+import com.weiver.global.event.util.EventRoutingKeys;
+import com.weiver.global.event.validation.EventEnvelopeValidator;
 import com.weiver.global.exception.BusinessException;
 import com.weiver.global.exception.ErrorCode;
+import com.weiver.global.exception.handler.GlobalExceptionHandler;
 import com.weiver.global.metrics.AiRoundtripMetrics;
 import com.weiver.global.s3.dto.S3ObjectLocation;
 import com.weiver.global.s3.service.S3Service;
+import com.weiver.global.security.cookie.CookieProvider;
+import com.weiver.global.security.cookie.RefreshTokenCookieResolver;
+import com.weiver.global.security.csrf.CsrfCookieFilter;
+import com.weiver.global.security.handler.SecurityErrorResponseWriter;
+import com.weiver.global.security.jwt.BearerTokenResolver;
+import com.weiver.global.security.jwt.JwtAuthenticationFilter;
+import com.weiver.global.security.jwt.JwtTokenProvider;
+import com.weiver.global.security.jwt.repository.BlacklistTokenRepository;
+import com.weiver.global.security.jwt.repository.RefreshTokenRepository;
+import com.weiver.global.security.jwt.repository.TokenVersionRepository;
+import com.weiver.global.security.websocket.WebSocketAuthChannelInterceptor;
+import com.weiver.global.speech.config.SpeechProperties;
+import com.weiver.global.speech.config.SpeechTtsExecutor;
+import com.weiver.global.speech.service.SpeechSynthesizer;
+import com.weiver.interview.controller.InterviewController;
+import com.weiver.interview.controller.PostingInterviewController;
 import com.weiver.interview.domain.InterviewSession;
 import com.weiver.interview.dto.request.InterviewStartRequest;
 import com.weiver.interview.dto.response.InterviewSessionDetailResponseDTO;
@@ -116,8 +84,12 @@ import com.weiver.interview.dto.response.InterviewSessionSummaryResponseDTO;
 import com.weiver.interview.event.dto.InterviewQuestionGeneratedData;
 import com.weiver.interview.event.dto.InterviewReportCompletedData;
 import com.weiver.interview.event.dto.InterviewTranscriptSavedData;
+import com.weiver.interview.event.handler.InterviewQuestionGeneratedHandler;
+import com.weiver.interview.event.handler.InterviewReportCompletedHandler;
+import com.weiver.interview.event.handler.InterviewTranscriptSavedHandler;
 import com.weiver.interview.repository.InterviewSessionRepository;
 import com.weiver.interview.type.InterviewSessionStatus;
+import com.weiver.interview.websocket.InterviewWebSocketController;
 import com.weiver.jobposting.dto.request.ApplicantJobPostingRequestDTO;
 import com.weiver.jobposting.service.ApplicantJobPostingService;
 import com.weiver.portfolio.service.ApplicationPortfolioService;
@@ -125,17 +97,47 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
+import org.springframework.boot.autoconfigure.domain.EntityScan;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestComponent;
+import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
+import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.messaging.converter.MappingJackson2MessageConverter;
+import org.springframework.messaging.simp.stomp.StompFrameHandler;
+import org.springframework.messaging.simp.stomp.StompHeaders;
+import org.springframework.messaging.simp.stomp.StompSession;
+import org.springframework.messaging.simp.stomp.StompSessionHandlerAdapter;
+import org.springframework.messaging.simp.user.SimpUserRegistry;
+import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.socket.WebSocketHttpHeaders;
+import org.springframework.web.socket.client.standard.StandardWebSocketClient;
+import org.springframework.web.socket.messaging.WebSocketStompClient;
+import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.containers.RabbitMQContainer;
 
+import java.lang.reflect.Type;
+import java.net.HttpCookie;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.LocalDate;
@@ -145,10 +147,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.awaitility.Awaitility.await;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -256,6 +261,7 @@ class PostingInterviewFlowIntegrationTest {
     @Autowired private PasswordEncoder passwordEncoder;
     @Autowired private JwtTokenProvider tokens;
     @Autowired private RefreshTokenRepository refreshTokens;
+    @Autowired private SimpMessagingTemplate stompMessages;
     @Autowired private SimpUserRegistry userRegistry;
     @Autowired private ObjectMapper objectMapper;
     @Autowired private RabbitTemplate rabbit;
@@ -324,6 +330,7 @@ class PostingInterviewFlowIntegrationTest {
 
         HttpHeaders applicantHeaders = loginAndRefresh(owner.getEmail());
         var frames = new LinkedBlockingQueue<JsonNode>();
+        var subscribed = new AtomicBoolean();
         WebSocketStompClient client = new WebSocketStompClient(new StandardWebSocketClient());
         var converter = new MappingJackson2MessageConverter();
         converter.setObjectMapper(objectMapper);
@@ -343,13 +350,17 @@ class PostingInterviewFlowIntegrationTest {
 
                 @Override
                 public void handleFrame(StompHeaders headers, Object payload) {
-                    frames.add((JsonNode) payload);
+                    JsonNode frame = (JsonNode) payload;
+                    if (frame.path("type").asText().equals("SUBSCRIPTION_CHECK")) {
+                        subscribed.set(true);
+                    } else {
+                        frames.add(frame);
+                    }
                 }
             });
             await().atMost(Duration.ofSeconds(5)).until(() -> {
-                var user = userRegistry.getUser(ownerId);
-                return user != null && user.getSessions().stream().flatMap(session -> session.getSubscriptions().stream())
-                        .anyMatch(subscription -> subscription.getDestination().equals("/user/queue/interviews"));
+                stompMessages.convertAndSendToUser(ownerId, "/queue/interviews", Map.of("type", "SUBSCRIPTION_CHECK"));
+                return subscribed.get();
             });
 
             // A에서 두 번, B에서 한 번 시작한다. 분석 제출 전에 세 세션을 만든다.
@@ -409,7 +420,11 @@ class PostingInterviewFlowIntegrationTest {
                 var analysis = http.exchange("/api/interviews/" + sessionId + "/analysis", HttpMethod.POST,
                         new HttpEntity<>(applicantHeaders), JsonNode.class);
                 assertThat(analysis.getStatusCode().is2xxSuccessful()).isTrue();
-                reply(nextRequest(EventType.INTERVIEW_TRANSCRIPT_SAVE_REQUESTED, sessionId), EventType.INTERVIEW_TRANSCRIPT_SAVED,
+                JsonNode transcriptRequest = nextRequest(EventType.INTERVIEW_TRANSCRIPT_SAVE_REQUESTED, sessionId);
+                assertThat(transcriptRequest.at("/data/skill_interview/turns"))
+                        .extracting(turn -> turn.path("answer").asText())
+                        .containsExactly("답변 " + sessionId);
+                reply(transcriptRequest, EventType.INTERVIEW_TRANSCRIPT_SAVED,
                         new InterviewTranscriptSavedData(applicantId, sessionId, true));
                 reply(nextRequest(EventType.INTERVIEW_REPORT_REQUESTED, sessionId), EventType.INTERVIEW_REPORT_COMPLETED,
                         new InterviewReportCompletedData(applicantId, sessionId, "홍길동",
@@ -478,7 +493,7 @@ class PostingInterviewFlowIntegrationTest {
         }
     }
 
-    private void assertForbidden(org.springframework.http.ResponseEntity<JsonNode> response) {
+    private void assertForbidden(ResponseEntity<JsonNode> response) {
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
         assertThat(response.getBody().path("errorCode").asText()).isEqualTo("FORBIDDEN");
     }

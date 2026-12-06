@@ -30,11 +30,14 @@ import org.springframework.boot.test.context.TestComponent;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.ComponentScan;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.FilterType;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 import org.springframework.http.*;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.web.bind.annotation.RestController;
 import org.testcontainers.containers.PostgreSQLContainer;
 
 import java.net.HttpCookie;
@@ -69,7 +72,13 @@ class ApplicantJobPostingHttpTest {
     @EnableAutoConfiguration
     @EntityScan("com.weiver")
     @EnableJpaRepositories("com.weiver")
-    @Import({ApplicantJobPostingController.class, ApplicantJobPostingService.class, ApplicantProvider.class,
+    @ComponentScan(basePackages = {"com.weiver.company.controller", "com.weiver.dashboard.controller",
+            "com.weiver.jobposting.controller", "com.weiver.matching.controller"},
+            useDefaultFilters = false, includeFilters = @ComponentScan.Filter(RestController.class))
+    @ComponentScan(basePackages = "com.weiver.auth.controller", useDefaultFilters = false,
+            includeFilters = @ComponentScan.Filter(type = FilterType.REGEX,
+                    pattern = "com[.]weiver[.]auth[.]controller[.]CompanyAuthController"))
+    @Import({ApplicantJobPostingService.class, ApplicantProvider.class,
             GlobalExceptionHandler.class, CookieProvider.class,
             JpaAuditingConfig.class, QueryDslConfig.class, SecurityConfig.class, CorsConfig.class,
             SwaggerConfig.class, CsrfCookieFilter.class, JwtAuthenticationFilter.class, JwtTokenProvider.class,

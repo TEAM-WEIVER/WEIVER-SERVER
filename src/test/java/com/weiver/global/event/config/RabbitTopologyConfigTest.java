@@ -2,15 +2,17 @@ package com.weiver.global.event.config;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rabbitmq.client.Channel;
+import com.rabbitmq.client.Connection;
+import com.rabbitmq.client.ConnectionFactory;
+import com.rabbitmq.client.GetResponse;
 import com.weiver.global.event.consumer.DomainEventDispatcher;
 import com.weiver.global.event.consumer.DomainEventListener;
 import com.weiver.global.event.dto.EventEnvelope;
 import com.weiver.global.event.dto.EventType;
 import com.weiver.global.event.util.EventRoutingKeys;
 import com.weiver.global.event.validation.EventEnvelopeValidator;
-import com.rabbitmq.client.Connection;
-import com.rabbitmq.client.ConnectionFactory;
-import com.rabbitmq.client.GetResponse;
+import com.weiver.jobposting.event.dto.JdAnalysisCompletedData;
+import com.weiver.matching.event.dto.MatchingCompletedData;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -18,9 +20,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.amqp.core.Binding;
-import org.springframework.amqp.core.Queue;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessageProperties;
+import org.springframework.amqp.core.Queue;
 import org.springframework.amqp.core.TopicExchange;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.testcontainers.containers.RabbitMQContainer;
@@ -30,7 +32,6 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -131,7 +132,12 @@ class RabbitTopologyConfigTest {
         var listener = new DomainEventListener(mapper, new EventEnvelopeValidator(),
                 new DomainEventDispatcher(List.of()));
         String routingKey = EventRoutingKeys.from(type);
-        byte[] body = mapper.writeValueAsBytes(EventEnvelope.result(type, Map.of("jd_id", 10),
+        Object data = switch (type) {
+            case JD_ANALYSIS_COMPLETED -> new JdAnalysisCompletedData(10L, 20L, "공고 내용", List.of(0.5));
+            case MATCHING_COMPLETED -> new MatchingCompletedData(10L, List.of());
+            default -> throw new IllegalArgumentException("기업 결과 이벤트가 필요합니다.");
+        };
+        byte[] body = mapper.writeValueAsBytes(EventEnvelope.result(type, data,
                 UUID.randomUUID().toString(), UUID.randomUUID().toString()));
         channel.basicPublish(properties.domainExchange(), routingKey, null, body);
         await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
