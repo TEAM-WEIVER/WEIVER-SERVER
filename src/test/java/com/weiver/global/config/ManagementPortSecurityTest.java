@@ -280,7 +280,7 @@ class ManagementPortSecurityTest {
 
     private String issueCsrfToken() throws Exception {
         HttpRequest request = HttpRequest.newBuilder(URI.create(
-                        "http://localhost:" + applicationPort + "/api/interviews/remaining"))
+                        "http://localhost:" + applicationPort + "/api/interviews/" + UUID.randomUUID()))
                 .header("Authorization", TEST_ACCESS_TOKEN)
                 .GET()
                 .build();

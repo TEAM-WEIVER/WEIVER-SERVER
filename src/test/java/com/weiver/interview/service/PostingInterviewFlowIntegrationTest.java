@@ -153,6 +153,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -363,7 +364,7 @@ class PostingInterviewFlowIntegrationTest {
                 return subscribed.get();
             });
 
-            // A에서 두 번, B에서 한 번 시작한다. 분석 제출 전에 세 세션을 만든다.
+            // A에서 두 번, B에서 한 번 시작한다.
             UUID a1 = start(websocket, frames, postingA);
             UUID a2 = start(websocket, frames, postingA);
             UUID b1 = start(websocket, frames, postingB);
@@ -434,10 +435,13 @@ class PostingInterviewFlowIntegrationTest {
                 assertThat(get(applicantHeaders, "/api/interviews/" + sessionId)
                         .at("/report/skill_analysis/overall_score").asInt()).isEqualTo(scores.get(sessionId));
             }
-            assertBusiness(() -> flow.startInterview(ownerId, new InterviewStartRequest("TECHNICAL", postingB)),
-                    ErrorCode.INTERVIEW_COOLDOWN_NOT_EXPIRED);
-            assertThat(get(applicantHeaders, "/api/job-postings/" + postingA + "/interviews")).hasSize(2);
-            assertThat(get(applicantHeaders, "/api/job-postings/" + postingB + "/interviews")).hasSize(1);
+            // 제출 뒤에도 같은 공고(A)·다른 공고(B)에서 새 면접을 바로 시작할 수 있고, 세션은 그 공고에 연결된다(#241)
+            UUID a3 = start(websocket, frames, postingA);
+            UUID b2 = start(websocket, frames, postingB);
+            assertThat(jobPostingIdOf(a3)).isEqualTo(postingIdOf(postingA));
+            assertThat(jobPostingIdOf(b2)).isEqualTo(postingIdOf(postingB));
+            assertThat(get(applicantHeaders, "/api/job-postings/" + postingA + "/interviews")).hasSize(3);
+            assertThat(get(applicantHeaders, "/api/job-postings/" + postingB + "/interviews")).hasSize(2);
 
             // then: 각 상세가 자기 세션의 리포트만 돌려준다
             for (UUID sessionId : List.of(a1, a2, b1)) {
@@ -451,8 +455,14 @@ class PostingInterviewFlowIntegrationTest {
             assertThat(history.getDetail(ownerId, a1).postingPublicId()).isEqualTo(postingA);
             assertThat(history.getDetail(ownerId, b1).postingPublicId()).isEqualTo(postingB);
             assertThat(history.getDetail(ownerId, legacy.getInterviewSessionId()).report()).isNull();
-            assertThat(history.listByPosting(ownerId, postingA)).extracting(InterviewSessionSummaryResponseDTO::status)
-                    .containsOnly("REPORT_COMPLETED");
+            assertThat(history.listByPosting(ownerId, postingA))
+                    .extracting(InterviewSessionSummaryResponseDTO::interviewSessionId, InterviewSessionSummaryResponseDTO::status)
+                    .containsExactlyInAnyOrder(
+                            tuple(a1, "REPORT_COMPLETED"),
+                            tuple(a2, "REPORT_COMPLETED"),
+                            tuple(a3, "WAITING_FOR_QUESTION"));
+            assertThat(history.listByPosting(ownerId, postingB)).extracting(InterviewSessionSummaryResponseDTO::interviewSessionId)
+                    .containsExactlyInAnyOrder(b1, b2);
             websocket.disconnect();
         } finally {
             client.stop();
@@ -469,7 +479,7 @@ class PostingInterviewFlowIntegrationTest {
 
         var headers = new HttpHeaders();
         headers.setBearerAuth(access);
-        assertForbidden(http.exchange("/api/interviews/remaining", HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class));
+        assertForbidden(http.exchange("/api/job-postings", HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class));
 
         var csrf = cookie(http.getForEntity("/api/auth/csrf", JsonNode.class).getHeaders(), "XSRF-TOKEN");
         var reissueHeaders = new HttpHeaders();
