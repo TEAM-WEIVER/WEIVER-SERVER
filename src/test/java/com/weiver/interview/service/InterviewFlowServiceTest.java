@@ -225,32 +225,15 @@ class InterviewFlowServiceTest {
     }
 
     @Test
-    @DisplayName("면접 결과를 제출한 뒤 1개월이 지나지 않으면 면접을 시작할 수 없다")
-    void startInterview_RejectsWhenCooldownIsNotExpired() {
+    @DisplayName("이전 면접 결과를 제출한 직후에도 같은 지원자는 새 면접을 바로 시작할 수 있다")
+    void startInterview_AllowsRightAfterSubmittingPreviousInterview() {
+        // given: 같은 지원자의 종료된 세션을 방금 제출했다
         Applicant applicant = applicant();
-        applicant.markInterviewSubmitted(LocalDateTime.now().minusDays(10));
-
-        given(applicantRepository.findByPublicId(APPLICANT_PUBLIC_ID)).willReturn(Optional.of(applicant));
-        given(resumeService.requireApplicationResume(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID))
-                .willReturn(applicationResume(applicant, posting(applicant)));
-
-        assertThatThrownBy(() -> interviewFlowService.startInterview(
-                APPLICANT_PUBLIC_ID,
-                startRequest()
-        ))
-                .isInstanceOf(BusinessException.class)
-                .extracting("code")
-                .isEqualTo(ErrorCode.INTERVIEW_COOLDOWN_NOT_EXPIRED);
-
-        verify(interviewSessionRepository, never()).save(any());
-        verifyNoInteractions(domainEventPublisher);
-    }
-
-    @Test
-    @DisplayName("면접 결과 제출 후 1개월이 지나면 다시 면접을 시작할 수 있다")
-    void startInterview_AllowsAfterCooldownExpired() {
-        Applicant applicant = applicant();
-        applicant.markInterviewSubmitted(LocalDateTime.now().minusMonths(1).minusDays(1));
+        UUID submittedSessionId = UUID.randomUUID();
+        InterviewSession submitted = session(submittedSessionId, applicant, InterviewSessionStatus.FINISHED,
+                List.of(new InterviewTurnDTO("E_00_00", 1, "면접이 종료되었습니다.", null)));
+        given(interviewSessionRepository.findByInterviewSessionId(submittedSessionId)).willReturn(Optional.of(submitted));
+        interviewFlowService.requestAnalysis(submittedSessionId, APPLICANT_PUBLIC_ID);
 
         given(applicantRepository.findByPublicId(APPLICANT_PUBLIC_ID)).willReturn(Optional.of(applicant));
         given(resumeService.requireApplicationResume(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID))
@@ -258,11 +241,14 @@ class InterviewFlowServiceTest {
         given(applicantAnalysisSubmissionService.isCurrentCompleted(applicant)).willReturn(true);
         given(technicalSkillReportRepository.findByApplicant(applicant)).willReturn(Optional.of(completedAnalysis()));
 
+        // when
         InterviewStartResponse response = interviewFlowService.startInterview(
                 APPLICANT_PUBLIC_ID,
                 startRequest()
         );
 
+        // then
+        assertThat(submitted.getSessionStatus()).isEqualTo(InterviewSessionStatus.TRANSCRIPT_SAVE_REQUESTED);
         assertThat(response.status()).isEqualTo(InterviewSessionStatus.WAITING_FOR_QUESTION.name());
         verify(interviewSessionRepository).save(any());
     }
@@ -602,8 +588,8 @@ class InterviewFlowServiceTest {
     }
 
     @Test
-    @DisplayName("구직자가 분석을 요청하면 transcript 저장 요청 이벤트를 발행하고 1개월 재응시 제한을 건다")
-    void requestAnalysis_PublishesTranscriptSaveRequestAndStartsCooldown() {
+    @DisplayName("구직자가 분석을 요청하면 transcript 저장 요청 이벤트를 발행하고 세션 ID와 상태만 돌려준다")
+    void requestAnalysis_PublishesTranscriptSaveRequest() {
         Applicant applicant = applicant();
         UUID sessionId = UUID.randomUUID();
         InterviewSession session = session(sessionId, applicant, InterviewSessionStatus.FINISHED,
@@ -622,13 +608,6 @@ class InterviewFlowServiceTest {
         assertThat(session.getTranscriptSaveRequestedAt()).isAfterOrEqualTo(before);
         assertThat(response.interviewSessionId()).isEqualTo(sessionId);
         assertThat(response.status()).isEqualTo(InterviewSessionStatus.TRANSCRIPT_SAVE_REQUESTED.name());
-
-        // 제출 시각 + 1개월이 재응시 가능 시점으로 기록되고, 그 전에는 면접을 시작할 수 없다.
-        assertThat(applicant.getLastScreeningAt()).isAfterOrEqualTo(before);
-        assertThat(applicant.getNextAvailableScreeningAt())
-                .isEqualTo(applicant.getLastScreeningAt().plusMonths(1));
-        assertThat(response.nextAvailableInterviewAt()).isEqualTo(applicant.getNextAvailableScreeningAt());
-        assertThat(applicant.isInterviewAvailableAt(LocalDateTime.now())).isFalse();
 
         ArgumentCaptor<EventEnvelope<?>> eventCaptor = ArgumentCaptor.forClass(EventEnvelope.class);
         verify(domainEventPublisher).publishAfterCommit(eventCaptor.capture());
@@ -657,7 +636,6 @@ class InterviewFlowServiceTest {
                 .extracting("code")
                 .isEqualTo(ErrorCode.INTERVIEW_NOT_FINISHED);
 
-        assertThat(applicant.getNextAvailableScreeningAt()).isNull();
         verifyNoInteractions(domainEventPublisher);
     }
 

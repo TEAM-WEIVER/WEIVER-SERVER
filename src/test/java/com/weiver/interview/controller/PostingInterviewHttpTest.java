@@ -26,7 +26,6 @@ import com.weiver.interview.repository.InterviewSessionRepository;
 import com.weiver.interview.service.InterviewAnswerVoiceService;
 import com.weiver.interview.service.InterviewFlowService;
 import com.weiver.interview.service.InterviewHistoryService;
-import com.weiver.interview.service.InterviewSessionService;
 import com.weiver.interview.type.InterviewSessionStatus;
 import com.weiver.jobposting.controller.ApplicantJobPostingController;
 import com.weiver.jobposting.controller.JobPostingController;
@@ -64,7 +63,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  *
  * <p>저장소에 STOMP 통합 테스트 형식이 없어 면접 시작은 여기서 STOMP로 하지 않는다. 시작은 V5 서비스 통합 테스트
  * (PostingInterviewFlowIntegrationTest)가 맡고, 여기서는 세션·리포트 행을 리포지토리로 넣는다.
- * InterviewController의 다른 협력 서비스(면접 진행·음성·잔여 횟수)는 이 검증과 무관해 대역으로 둔다.
+ * InterviewController의 다른 협력 서비스(면접 진행·음성)는 이 검증과 무관해 대역으로 둔다.
  */
 @SpringBootTest(classes = PostingInterviewHttpTest.HttpTestConfig.class,
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
@@ -118,7 +117,6 @@ class PostingInterviewHttpTest {
     @MockitoBean private BlacklistTokenRepository blacklist;
     @MockitoBean private TokenVersionRepository tokenVersions;
     @MockitoBean private JobPostingService companyPostingService;
-    @MockitoBean private InterviewSessionService interviewSessionService;
     @MockitoBean private InterviewFlowService interviewFlowService;
     @MockitoBean private InterviewAnswerVoiceService interviewAnswerVoiceService;
 
@@ -192,6 +190,21 @@ class PostingInterviewHttpTest {
         assertError(exchange(new HttpHeaders(), detailPath), HttpStatus.UNAUTHORIZED, "UNAUTHORIZED");
         assertError(exchange(companyHeaders, listPath), HttpStatus.FORBIDDEN, "FORBIDDEN");
         assertError(exchange(companyHeaders, detailPath), HttpStatus.FORBIDDEN, "FORBIDDEN");
+    }
+
+    @Test
+    @DisplayName("#241: 삭제한 잔여 횟수 API(GET /api/interviews/remaining)는 더 이상 응답 데이터를 주지 않고 세션 상세 경로의 UUID 변환 실패(400 BIND_FAILED)가 된다")
+    void remainingEndpointIsRemoved() {
+        // given
+        Applicant owner = applicants.save(Applicant.builder().email("http-remaining-owner@example.test").build());
+        HttpHeaders ownerHeaders = authHeaders(owner.getPublicId(), UserRole.APPLICANT);
+
+        // when
+        ResponseEntity<JsonNode> response = exchange(ownerHeaders, "/api/interviews/remaining");
+
+        // then
+        assertError(response, HttpStatus.BAD_REQUEST, "BIND_FAILED");
+        assertThat(response.getBody().has("data")).isFalse();
     }
 
     private InterviewSession session(Applicant applicant, ApplicantJobPosting posting,

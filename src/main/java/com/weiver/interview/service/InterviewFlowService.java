@@ -47,7 +47,6 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.LocalDate;
-import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -93,10 +92,6 @@ public class InterviewFlowService {
         // 본인 공고(404 JOB_POSTING_NOT_FOUND)와 그 공고의 APPLICATION 이력서(404 RESUME_NOT_FOUND)를 확인한다.
         Resume applicationResume = resumeService.requireApplicationResume(applicantPublicId, postingPublicId);
 
-        // 면접 결과를 제출하면 1개월간 재응시할 수 없다.
-        if (!applicant.isInterviewAvailableAt(LocalDateTime.now())) {
-            throw new BusinessException(ErrorCode.INTERVIEW_COOLDOWN_NOT_EXPIRED);
-        }
         // 현재 제출의 분석 결과 저장이 끝난(COMPLETED) 지원자만 시작할 수 있다. 이전 제출의 리포트가 남아 있어도 막는다.
         // 첫 질문 요청에서 쓰는 job·role은 아래 publishQuestionRequested가 리포트에서 읽는다.
         if (!applicantAnalysisSubmissionService.isCurrentCompleted(applicant)) {
@@ -243,7 +238,6 @@ public class InterviewFlowService {
      * 구직자가 종료된 면접의 분석(최종 평가)을 직접 요청한다("면접 결과 제출하기").
      *
      * <p>AI 서버에 transcript 저장을 요청하고, 저장 완료 이벤트를 받으면 이어서 리포트 생성을 요청한다.
-     * 분석을 요청한 시점이 "면접 결과 제출" 시점이므로, 이때부터 1개월간 재응시가 제한된다.
      *
      * @throws BusinessException 면접이 종료되지 않았거나({@link ErrorCode#INTERVIEW_NOT_FINISHED}),
      *                           이미 분석을 요청했거나 복구 불가 상태인 경우
@@ -262,13 +256,9 @@ public class InterviewFlowService {
         publishTranscriptSaveRequested(session);
         session.markTranscriptSaveRequested();
 
-        Applicant applicant = session.getApplicant();
-        applicant.markInterviewSubmitted(LocalDateTime.now());
-
         return new InterviewAnalysisSubmitResponse(
                 session.getInterviewSessionId(),
-                session.getSessionStatus().name(),
-                applicant.getNextAvailableScreeningAt()
+                session.getSessionStatus().name()
         );
     }
 

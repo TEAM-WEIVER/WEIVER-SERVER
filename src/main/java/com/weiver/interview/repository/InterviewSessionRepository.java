@@ -27,12 +27,6 @@ public interface InterviewSessionRepository extends JpaRepository<InterviewSessi
     @EntityGraph(attributePaths = "jobPosting")
     Optional<InterviewSession> findByInterviewSessionIdAndApplicant_PublicId(UUID interviewSessionId, String applicantPublicId);
 
-    /** 분석을 아직 요청하지 않은(= 제출 대기 중인) 가장 최근 면접 세션. */
-    Optional<InterviewSession> findTopByApplicantAndSessionStatusOrderByCreateTimeDesc(
-            Applicant applicant,
-            InterviewSessionStatus sessionStatus
-    );
-
     /** 대기 지표용: 해당 상태인 면접 세션 수. */
     long countBySessionStatus(InterviewSessionStatus sessionStatus);
 
