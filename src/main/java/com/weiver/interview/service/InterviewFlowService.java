@@ -9,6 +9,8 @@ import com.weiver.analysis.repository.TechnicalSkillReportRepository;
 import com.weiver.analysis.service.CulturefitAxisService;
 import com.weiver.analysis.type.CulturefitStyle;
 import com.weiver.applicant.domain.Applicant;
+import com.weiver.applicant.domain.Resume;
+import com.weiver.applicant.service.ResumeService;
 import com.weiver.applicant.service.ApplicantAnalysisSubmissionService;
 import com.weiver.applicant.repository.ApplicantRepository;
 import com.weiver.global.event.dto.EventEnvelope;
@@ -51,6 +53,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 @Service
 @Transactional
@@ -60,6 +63,9 @@ public class InterviewFlowService {
     private static final String SKILL_QUESTION_PREFIX = "S_";
     private static final String CULTURE_QUESTION_PREFIX = "C_";
     private static final String END_QUESTION_PREFIX = "E_";
+    /** 지원 공고 공개 ID 형식(#230 ApplicantJobPostingController.PUBLIC_ID_PATTERN과 같은 36자 UUID 표기). */
+    private static final Pattern POSTING_PUBLIC_ID_PATTERN = Pattern.compile(
+            "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
 
     private final ApplicantRepository applicantRepository;
     private final InterviewSessionRepository interviewSessionRepository;
@@ -72,13 +78,20 @@ public class InterviewFlowService {
     private final InterviewQuestionVoiceService interviewQuestionVoiceService;
     private final AiRoundtripMetrics aiRoundtripMetrics;
     private final ApplicantAnalysisSubmissionService applicantAnalysisSubmissionService;
+    private final ResumeService resumeService;
 
     /**
-     * 새 면접 세션을 만들고 첫 질문 생성 요청 이벤트를 발행한다.
+     * 선택한 지원 공고로 새 면접 세션을 만들고 첫 질문 생성 요청 이벤트를 발행한다.
+     *
+     * <p>STOMP 요청은 {@code @Valid}를 거치지 않으므로 posting_public_id 형식을 여기서 검증한다.
+     * 실패는 {@link BusinessException}으로 던져 WebSocket 컨트롤러가 ERROR 메시지로 돌려주게 한다.
      */
     public InterviewStartResponse startInterview(String applicantPublicId, InterviewStartRequest request) {
+        String postingPublicId = requireValidPostingPublicId(request);
         Applicant applicant = applicantRepository.findByPublicId(applicantPublicId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.APPLICANT_NOT_FOUND));
+        // 본인 공고(404 JOB_POSTING_NOT_FOUND)와 그 공고의 APPLICATION 이력서(404 RESUME_NOT_FOUND)를 확인한다.
+        Resume applicationResume = resumeService.requireApplicationResume(applicantPublicId, postingPublicId);
 
         // 면접 결과를 제출하면 1개월간 재응시할 수 없다.
         if (!applicant.isInterviewAvailableAt(LocalDateTime.now())) {
@@ -92,6 +105,7 @@ public class InterviewFlowService {
 
         InterviewSession session = InterviewSession.builder()
                 .applicant(applicant)
+                .jobPosting(applicationResume.getJobPosting())
                 .quarter(currentQuarter())
                 .sessionStatus(InterviewSessionStatus.STARTED)
                 .build();
@@ -606,6 +620,14 @@ public class InterviewFlowService {
         return status == InterviewSessionStatus.TRANSCRIPT_SAVED
                 || status == InterviewSessionStatus.REPORT_REQUESTED
                 || status == InterviewSessionStatus.REPORT_COMPLETED;
+    }
+
+    private String requireValidPostingPublicId(InterviewStartRequest request) {
+        String postingPublicId = request == null ? null : request.postingPublicId();
+        if (postingPublicId == null || !POSTING_PUBLIC_ID_PATTERN.matcher(postingPublicId).matches()) {
+            throw new BusinessException(ErrorCode.VALIDATION_FAILED);
+        }
+        return postingPublicId;
     }
 
     private boolean isEndQuestion(String questionCode) {

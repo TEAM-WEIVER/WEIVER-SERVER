@@ -4,6 +4,7 @@ import com.weiver.applicant.domain.Applicant;
 import com.weiver.global.common.BaseTimeEntity;
 import com.weiver.interview.type.InterviewSessionStatus;
 import com.weiver.interview.dto.response.InterviewTurnDTO;
+import com.weiver.jobposting.domain.ApplicantJobPosting;
 import jakarta.persistence.*;
 import lombok.*;
 import org.hibernate.annotations.JdbcTypeCode;
@@ -20,7 +21,8 @@ import java.util.UUID;
 @Builder
 @AllArgsConstructor(access = AccessLevel.PRIVATE)
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
-@Table(name = "interview_sessions")
+@Table(name = "interview_sessions", indexes = @Index(
+        name = "idx_interview_sessions_job_posting_created", columnList = "job_posting_id, create_time"))
 public class InterviewSession extends BaseTimeEntity {
 
     @Id
@@ -74,6 +76,12 @@ public class InterviewSession extends BaseTimeEntity {
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "applicant_id", nullable = false)
     private Applicant applicant;
+
+    /** 면접을 시작한 지원 공고. #234 이전에 만든 세션은 근거가 없어 NULL로 둔다(백필하지 않는다). */
+    @ToString.Exclude
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "job_posting_id")
+    private ApplicantJobPosting jobPosting;
 
     /**
      * 정보 업데이트 편의 메소드

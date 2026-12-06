@@ -3,6 +3,8 @@ package com.weiver.interview.repository;
 import com.weiver.applicant.domain.Applicant;
 import com.weiver.interview.domain.InterviewSession;
 import com.weiver.interview.type.InterviewSessionStatus;
+import com.weiver.jobposting.domain.ApplicantJobPosting;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -17,6 +19,13 @@ import java.util.UUID;
 public interface InterviewSessionRepository extends JpaRepository<InterviewSession, Long> {
     List<InterviewSession> findAllByApplicantOrderByCreateTimeDesc(Applicant applicant);
     Optional<InterviewSession> findByInterviewSessionId(UUID interviewSessionId);
+
+    /** 공고별 세션 목록: 최근 시작순, 시작 시각이 같으면 나중에 만든 행이 먼저다. */
+    List<InterviewSession> findAllByJobPostingOrderByCreateTimeDescInterviewIdDesc(ApplicantJobPosting jobPosting);
+
+    /** 본인 세션 상세. 타인 세션은 비어 있는 결과로 돌려 존재를 숨긴다. */
+    @EntityGraph(attributePaths = "jobPosting")
+    Optional<InterviewSession> findByInterviewSessionIdAndApplicant_PublicId(UUID interviewSessionId, String applicantPublicId);
 
     /** 분석을 아직 요청하지 않은(= 제출 대기 중인) 가장 최근 면접 세션. */
     Optional<InterviewSession> findTopByApplicantAndSessionStatusOrderByCreateTimeDesc(

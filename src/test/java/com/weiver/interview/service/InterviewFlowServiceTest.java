@@ -8,7 +8,11 @@ import com.weiver.analysis.repository.DetailAnalysisReportRepository;
 import com.weiver.analysis.repository.TechnicalSkillReportRepository;
 import com.weiver.analysis.service.CulturefitAxisService;
 import com.weiver.analysis.type.CulturefitStyle;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.weiver.applicant.domain.Applicant;
+import com.weiver.applicant.domain.Resume;
+import com.weiver.applicant.service.ResumeService;
 import com.weiver.applicant.service.ApplicantAnalysisSubmissionService;
 import com.weiver.applicant.repository.ApplicantRepository;
 import com.weiver.global.event.dto.EventEnvelope;
@@ -33,10 +37,14 @@ import com.weiver.interview.event.dto.InterviewTranscriptSaveRequestedData;
 import com.weiver.interview.event.dto.InterviewTranscriptSavedData;
 import com.weiver.interview.repository.InterviewSessionRepository;
 import com.weiver.interview.type.InterviewSessionStatus;
+import com.weiver.jobposting.domain.ApplicantJobPosting;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -49,6 +57,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -67,6 +76,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 class InterviewFlowServiceTest {
 
     private static final String APPLICANT_PUBLIC_ID = "applicant-public-id";
+    private static final String POSTING_PUBLIC_ID = "0f8fad5b-d9cb-469f-a165-70867728950e";
 
     /** AI payload의 extracted_culturefit 예시(Schwartz 10개 가치, 0~1). */
     private static final Map<String, Double> EXTRACTED_CULTUREFIT = Map.of(
@@ -96,6 +106,7 @@ class InterviewFlowServiceTest {
     @Mock private SimpMessagingTemplate messagingTemplate;
     @Mock private InterviewQuestionVoiceService interviewQuestionVoiceService;
     @Mock private ApplicantAnalysisSubmissionService applicantAnalysisSubmissionService;
+    @Mock private ResumeService resumeService;
     // 실제 타이머를 SimpleMeterRegistry에 기록해 flow·outcome 태그까지 검증한다.
     private final SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
     @Spy private AiRoundtripMetrics aiRoundtripMetrics = new AiRoundtripMetrics(meterRegistry);
@@ -110,12 +121,14 @@ class InterviewFlowServiceTest {
                 .build();
 
         given(applicantRepository.findByPublicId(APPLICANT_PUBLIC_ID)).willReturn(Optional.of(applicant));
+        given(resumeService.requireApplicationResume(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID))
+                .willReturn(applicationResume(applicant, posting(applicant)));
         given(applicantAnalysisSubmissionService.isCurrentCompleted(applicant)).willReturn(true);
         given(technicalSkillReportRepository.findByApplicant(applicant)).willReturn(Optional.of(technicalSkillReport));
 
         InterviewStartResponse response = interviewFlowService.startInterview(
                 APPLICANT_PUBLIC_ID,
-                new InterviewStartRequest("TECHNICAL")
+                startRequest()
         );
 
         ArgumentCaptor<InterviewSession> sessionCaptor = ArgumentCaptor.forClass(InterviewSession.class);
@@ -150,11 +163,13 @@ class InterviewFlowServiceTest {
     void startInterview_AllowsMultipleSessionsForSameApplicant() {
         Applicant applicant = applicant();
         given(applicantRepository.findByPublicId(APPLICANT_PUBLIC_ID)).willReturn(Optional.of(applicant));
+        given(resumeService.requireApplicationResume(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID))
+                .willReturn(applicationResume(applicant, posting(applicant)));
         given(applicantAnalysisSubmissionService.isCurrentCompleted(applicant)).willReturn(true);
         given(technicalSkillReportRepository.findByApplicant(applicant)).willReturn(Optional.of(completedAnalysis()));
 
-        interviewFlowService.startInterview(APPLICANT_PUBLIC_ID, new InterviewStartRequest("TECHNICAL"));
-        interviewFlowService.startInterview(APPLICANT_PUBLIC_ID, new InterviewStartRequest("TECHNICAL"));
+        interviewFlowService.startInterview(APPLICANT_PUBLIC_ID, startRequest());
+        interviewFlowService.startInterview(APPLICANT_PUBLIC_ID, startRequest());
 
         ArgumentCaptor<InterviewSession> sessionCaptor = ArgumentCaptor.forClass(InterviewSession.class);
         verify(interviewSessionRepository, times(2)).save(sessionCaptor.capture());
@@ -169,12 +184,14 @@ class InterviewFlowServiceTest {
     void startInterview_RejectsWhenApplicantAnalysisIsNotCompleted() {
         Applicant applicant = applicant();
         given(applicantRepository.findByPublicId(APPLICANT_PUBLIC_ID)).willReturn(Optional.of(applicant));
+        given(resumeService.requireApplicationResume(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID))
+                .willReturn(applicationResume(applicant, posting(applicant)));
         given(applicantAnalysisSubmissionService.isCurrentCompleted(applicant)).willReturn(true);
         given(technicalSkillReportRepository.findByApplicant(applicant)).willReturn(Optional.empty());
 
         assertThatThrownBy(() -> interviewFlowService.startInterview(
                 APPLICANT_PUBLIC_ID,
-                new InterviewStartRequest("TECHNICAL")
+                startRequest()
         ))
                 .isInstanceOf(BusinessException.class)
                 .extracting("code")
@@ -188,6 +205,8 @@ class InterviewFlowServiceTest {
     void startInterview_RejectsWhenCurrentSubmissionIsNotCompleted() {
         Applicant applicant = applicant();
         given(applicantRepository.findByPublicId(APPLICANT_PUBLIC_ID)).willReturn(Optional.of(applicant));
+        given(resumeService.requireApplicationResume(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID))
+                .willReturn(applicationResume(applicant, posting(applicant)));
         // 이전 제출의 분석 리포트(job·role 있음)가 남아 있는 상황. 시작 검증이 상태에서 막으므로 읽히지 않을 수 있다.
         org.mockito.Mockito.lenient().when(technicalSkillReportRepository.findByApplicant(applicant))
                 .thenReturn(Optional.of(completedAnalysis()));
@@ -195,7 +214,7 @@ class InterviewFlowServiceTest {
 
         assertThatThrownBy(() -> interviewFlowService.startInterview(
                 APPLICANT_PUBLIC_ID,
-                new InterviewStartRequest("TECHNICAL")
+                startRequest()
         ))
                 .isInstanceOf(BusinessException.class)
                 .extracting("code")
@@ -212,10 +231,12 @@ class InterviewFlowServiceTest {
         applicant.markInterviewSubmitted(LocalDateTime.now().minusDays(10));
 
         given(applicantRepository.findByPublicId(APPLICANT_PUBLIC_ID)).willReturn(Optional.of(applicant));
+        given(resumeService.requireApplicationResume(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID))
+                .willReturn(applicationResume(applicant, posting(applicant)));
 
         assertThatThrownBy(() -> interviewFlowService.startInterview(
                 APPLICANT_PUBLIC_ID,
-                new InterviewStartRequest("TECHNICAL")
+                startRequest()
         ))
                 .isInstanceOf(BusinessException.class)
                 .extracting("code")
@@ -232,16 +253,106 @@ class InterviewFlowServiceTest {
         applicant.markInterviewSubmitted(LocalDateTime.now().minusMonths(1).minusDays(1));
 
         given(applicantRepository.findByPublicId(APPLICANT_PUBLIC_ID)).willReturn(Optional.of(applicant));
+        given(resumeService.requireApplicationResume(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID))
+                .willReturn(applicationResume(applicant, posting(applicant)));
         given(applicantAnalysisSubmissionService.isCurrentCompleted(applicant)).willReturn(true);
         given(technicalSkillReportRepository.findByApplicant(applicant)).willReturn(Optional.of(completedAnalysis()));
 
         InterviewStartResponse response = interviewFlowService.startInterview(
                 APPLICANT_PUBLIC_ID,
-                new InterviewStartRequest("TECHNICAL")
+                startRequest()
         );
 
         assertThat(response.status()).isEqualTo(InterviewSessionStatus.WAITING_FOR_QUESTION.name());
         verify(interviewSessionRepository).save(any());
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"", "   ", "not-a-uuid", "0f8fad5b-d9cb-469f-a165-70867728950", "0f8fad5bd9cb469fa16570867728950e"})
+    @DisplayName("V2: posting_public_id가 없거나 공백이거나 UUID 형식이 아니면 VALIDATION_FAILED이고 조회·저장·발행이 없다")
+    void startInterview_RejectsInvalidPostingPublicId(String postingPublicId) {
+        // when & then
+        assertThatThrownBy(() -> interviewFlowService.startInterview(
+                APPLICANT_PUBLIC_ID, new InterviewStartRequest("TECHNICAL", postingPublicId)))
+                .isInstanceOf(BusinessException.class)
+                .extracting("code")
+                .isEqualTo(ErrorCode.VALIDATION_FAILED);
+
+        verifyNoInteractions(applicantRepository, resumeService, interviewSessionRepository, domainEventPublisher);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"JOB_POSTING_NOT_FOUND", "RESUME_NOT_FOUND"})
+    @DisplayName("V2: 타인·미존재 공고(JOB_POSTING_NOT_FOUND)나 이력서 없는 공고(RESUME_NOT_FOUND)면 세션 저장·이벤트 발행 없이 그 오류를 던진다")
+    void startInterview_RejectsWhenPostingOrResumeMissing(String errorCode) {
+        // given
+        Applicant applicant = applicant();
+        given(applicantRepository.findByPublicId(APPLICANT_PUBLIC_ID)).willReturn(Optional.of(applicant));
+        given(resumeService.requireApplicationResume(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID))
+                .willThrow(new BusinessException(ErrorCode.valueOf(errorCode)));
+
+        // when & then
+        assertThatThrownBy(() -> interviewFlowService.startInterview(APPLICANT_PUBLIC_ID, startRequest()))
+                .isInstanceOf(BusinessException.class)
+                .extracting("code")
+                .isEqualTo(ErrorCode.valueOf(errorCode));
+
+        verifyNoInteractions(applicantAnalysisSubmissionService, interviewSessionRepository, domainEventPublisher);
+    }
+
+    @Test
+    @DisplayName("V2: 시작에 성공하면 세션의 jobPosting이 이력서의 공고이고 기존과 같은 질문 요청을 발행한다")
+    void startInterview_SetsJobPostingFromApplicationResume() {
+        // given
+        Applicant applicant = applicant();
+        ApplicantJobPosting posting = posting(applicant);
+        given(applicantRepository.findByPublicId(APPLICANT_PUBLIC_ID)).willReturn(Optional.of(applicant));
+        given(resumeService.requireApplicationResume(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID))
+                .willReturn(applicationResume(applicant, posting));
+        given(applicantAnalysisSubmissionService.isCurrentCompleted(applicant)).willReturn(true);
+        given(technicalSkillReportRepository.findByApplicant(applicant)).willReturn(Optional.of(completedAnalysis()));
+
+        // when
+        InterviewStartResponse response = interviewFlowService.startInterview(APPLICANT_PUBLIC_ID, startRequest());
+
+        // then
+        ArgumentCaptor<InterviewSession> sessionCaptor = ArgumentCaptor.forClass(InterviewSession.class);
+        verify(interviewSessionRepository).save(sessionCaptor.capture());
+        assertThat(sessionCaptor.getValue().getJobPosting()).isSameAs(posting);
+        assertThat(response.interviewSessionId()).isEqualTo(sessionCaptor.getValue().getInterviewSessionId());
+        assertThat(response.status()).isEqualTo(InterviewSessionStatus.WAITING_FOR_QUESTION.name());
+        ArgumentCaptor<EventEnvelope<?>> eventCaptor = ArgumentCaptor.forClass(EventEnvelope.class);
+        verify(domainEventPublisher).publishAfterCommit(eventCaptor.capture());
+        assertThat(eventCaptor.getValue().eventType()).isEqualTo(EventType.INTERVIEW_QUESTION_REQUESTED);
+    }
+
+    @Test
+    @DisplayName("R5 특성: 질문 요청 payload는 applicant_id·interview_session_id만 식별자로 갖고 공고 식별자·공고 서류는 없다(현재 계약 고정)")
+    void questionRequestedPayload_HasNoPostingFields() {
+        // given
+        Applicant applicant = applicant();
+        given(applicantRepository.findByPublicId(APPLICANT_PUBLIC_ID)).willReturn(Optional.of(applicant));
+        given(resumeService.requireApplicationResume(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID))
+                .willReturn(applicationResume(applicant, posting(applicant)));
+        given(applicantAnalysisSubmissionService.isCurrentCompleted(applicant)).willReturn(true);
+        given(technicalSkillReportRepository.findByApplicant(applicant)).willReturn(Optional.of(completedAnalysis()));
+
+        // when
+        interviewFlowService.startInterview(APPLICANT_PUBLIC_ID, startRequest());
+
+        // then
+        ArgumentCaptor<EventEnvelope<?>> eventCaptor = ArgumentCaptor.forClass(EventEnvelope.class);
+        verify(domainEventPublisher).publishAfterCommit(eventCaptor.capture());
+        JsonNode payload = new ObjectMapper().valueToTree(eventCaptor.getValue().data());
+        Set<String> fields = new java.util.TreeSet<>();
+        payload.fieldNames().forEachRemaining(fields::add);
+        assertThat(fields).containsExactlyInAnyOrder(
+                "applicant_id", "applicant_name", "interview_session_id", "last_question_code",
+                "sequence", "job", "role", "last_interview");
+        assertThat(payload.path("applicant_id").asLong()).isEqualTo(1L);
+        assertThat(payload.path("interview_session_id").isNull()).isFalse();
+        assertThat(payload.toString()).doesNotContain(POSTING_PUBLIC_ID);
     }
 
     @Test
@@ -1078,6 +1189,25 @@ class InterviewFlowServiceTest {
                 .publicId(APPLICANT_PUBLIC_ID)
                 .name("홍길동")
                 .build();
+    }
+
+    private InterviewStartRequest startRequest() {
+        return new InterviewStartRequest("TECHNICAL", POSTING_PUBLIC_ID);
+    }
+
+    private ApplicantJobPosting posting(Applicant applicant) {
+        return ApplicantJobPosting.builder()
+                .jobPostingId(10L)
+                .publicId(POSTING_PUBLIC_ID)
+                .applicant(applicant)
+                .companyName("회사 A")
+                .positionName("백엔드")
+                .description("공고 내용")
+                .build();
+    }
+
+    private Resume applicationResume(Applicant applicant, ApplicantJobPosting posting) {
+        return Resume.application(applicant, posting);
     }
 
     private TechnicalSkillReport completedAnalysis() {

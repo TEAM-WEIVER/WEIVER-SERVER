@@ -12,6 +12,8 @@ import com.weiver.interview.service.InterviewFlowService;
 import com.weiver.interview.type.InterviewSessionStatus;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.messaging.handler.annotation.MessageExceptionHandler;
 import org.springframework.messaging.simp.annotation.SendToUser;
 
@@ -36,7 +38,7 @@ class InterviewWebSocketControllerTest {
     @DisplayName("WebSocket 면접 시작 메시지는 지원자 publicId로 세션을 시작하고 SESSION_STARTED 응답을 반환한다")
     void startInterview_ReturnsSessionStartedMessage() {
         UUID sessionId = UUID.randomUUID();
-        InterviewStartRequest request = new InterviewStartRequest("TECHNICAL");
+        InterviewStartRequest request = new InterviewStartRequest("TECHNICAL", "0f8fad5b-d9cb-469f-a165-70867728950e");
 
         given(interviewFlowService.startInterview(APPLICANT_PUBLIC_ID, request))
                 .willReturn(new InterviewStartResponse(sessionId, InterviewSessionStatus.WAITING_FOR_QUESTION.name()));
@@ -70,7 +72,7 @@ class InterviewWebSocketControllerTest {
     @DisplayName("면접 시작 중 분석 미완료 업무 예외가 나면 ERROR 메시지로 오류 코드와 기본 메시지를 반환한다")
     void handleBusinessException_AnalysisNotCompleted_ReturnsErrorMessage() {
         // given
-        InterviewStartRequest request = new InterviewStartRequest("TECHNICAL");
+        InterviewStartRequest request = new InterviewStartRequest("TECHNICAL", "0f8fad5b-d9cb-469f-a165-70867728950e");
         given(interviewFlowService.startInterview(APPLICANT_PUBLIC_ID, request))
                 .willThrow(new BusinessException(ErrorCode.APPLICANT_ANALYSIS_NOT_COMPLETED));
 
@@ -159,7 +161,7 @@ class InterviewWebSocketControllerTest {
     @DisplayName("principal이 없으면 UNAUTHORIZED 업무 예외가 ERROR 메시지로 바뀐다")
     void handleBusinessException_NoPrincipal_ReturnsUnauthorizedError() {
         // given
-        InterviewStartRequest request = new InterviewStartRequest("TECHNICAL");
+        InterviewStartRequest request = new InterviewStartRequest("TECHNICAL", "0f8fad5b-d9cb-469f-a165-70867728950e");
 
         // when
         BusinessException thrown = catchBusinessException(() -> controller.startInterview(request, null));
@@ -169,6 +171,39 @@ class InterviewWebSocketControllerTest {
         assertThat(response.type()).isEqualTo("ERROR");
         assertThat(response.errorCode()).isEqualTo("UNAUTHORIZED");
         verifyNoInteractions(interviewFlowService);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"VALIDATION_FAILED", "JOB_POSTING_NOT_FOUND", "RESUME_NOT_FOUND"})
+    @DisplayName("V3: 면접 시작의 공고 검증 실패(VALIDATION_FAILED·JOB_POSTING_NOT_FOUND·RESUME_NOT_FOUND)는 ERROR 메시지로 바뀐다")
+    void handleBusinessException_PostingStartFailure_ReturnsErrorMessage(String errorCode) {
+        // given
+        InterviewStartRequest request = new InterviewStartRequest("TECHNICAL", "0f8fad5b-d9cb-469f-a165-70867728950e");
+        ErrorCode code = ErrorCode.valueOf(errorCode);
+        given(interviewFlowService.startInterview(APPLICANT_PUBLIC_ID, request)).willThrow(new BusinessException(code));
+
+        // when
+        BusinessException thrown = catchBusinessException(() -> controller.startInterview(request, principal()));
+        InterviewWebSocketMessageResponse response = controller.handleBusinessException(thrown);
+
+        // then
+        assertThat(response.type()).isEqualTo("ERROR");
+        assertThat(response.errorCode()).isEqualTo(errorCode);
+        assertThat(response.message()).isEqualTo(code.defaultMessage);
+        assertThat(response.interviewSessionId()).isNull();
+    }
+
+    @Test
+    @DisplayName("V3: STOMP 시작 payload의 posting_public_id(snake_case)와 interview_type을 요청 DTO로 읽는다")
+    void startRequest_DeserializesPostingPublicId() throws Exception {
+        // when
+        InterviewStartRequest request = new ObjectMapper().readValue(
+                "{\"interview_type\":\"TECHNICAL\",\"posting_public_id\":\"0f8fad5b-d9cb-469f-a165-70867728950e\"}",
+                InterviewStartRequest.class);
+
+        // then
+        assertThat(request.interviewType()).isEqualTo("TECHNICAL");
+        assertThat(request.postingPublicId()).isEqualTo("0f8fad5b-d9cb-469f-a165-70867728950e");
     }
 
     private BusinessException catchBusinessException(Runnable action) {
