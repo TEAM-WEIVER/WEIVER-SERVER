@@ -35,7 +35,17 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
     @Override
     public Message<?> preSend(Message<?> message, MessageChannel channel) {
         StompHeaderAccessor accessor = MessageHeaderAccessor.getAccessor(message, StompHeaderAccessor.class);
-        if (accessor == null || accessor.getCommand() != StompCommand.CONNECT) {
+        if (accessor == null) {
+            return message;
+        }
+        StompCommand command = accessor.getCommand();
+        if ((command == StompCommand.SEND || command == StompCommand.SUBSCRIBE)
+                && accessor.getUser() instanceof UsernamePasswordAuthenticationToken authentication
+                && authentication.getPrincipal() instanceof AuthenticatedPrincipal principal
+                && principal.role() != UserRole.APPLICANT) {
+            throw new AccessDeniedException("WebSocket applicant role is required");
+        }
+        if (command != StompCommand.CONNECT) {
             return message;
         }
 
@@ -52,6 +62,9 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
 
         String publicId = jwtTokenProvider.getPublicId(accessToken);
         UserRole userRole = jwtTokenProvider.getRole(accessToken);
+        if (userRole != UserRole.APPLICANT) {
+            throw new AccessDeniedException("WebSocket applicant role is required");
+        }
         long tokenVersion = jwtTokenProvider.getTokenVersion(accessToken);
         long currentTokenVersion = tokenVersionRepository.getCurrentVersion(publicId, userRole);
 

@@ -8,6 +8,10 @@ import com.weiver.global.security.jwt.JwtProperties;
 import com.weiver.global.security.jwt.JwtTokenProvider;
 import com.weiver.global.security.jwt.repository.BlacklistTokenRepository;
 import com.weiver.global.security.jwt.repository.TokenVersionRepository;
+import com.weiver.global.security.principal.AuthenticatedPrincipal;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import org.junit.jupiter.api.DisplayName;
@@ -123,6 +127,19 @@ class WebSocketAuthChannelInterceptorTest {
                 .extracting(e -> ((BusinessException) e).getCode())
                 .isEqualTo(ErrorCode.TOKEN_EXPIRED);
         assertThat(accessor.getUser()).isNull();
+    }
+
+    @DisplayName("기발급 기업 principal을 가진 기존 STOMP 연결은 SEND·SUBSCRIBE에서 차단한다")
+    @ParameterizedTest
+    @EnumSource(value = StompCommand.class, names = {"SEND", "SUBSCRIBE"})
+    void rejectsExistingCompanyPrincipal(StompCommand command) {
+        var accessor = StompHeaderAccessor.create(command);
+        accessor.setUser(new UsernamePasswordAuthenticationToken(
+                new AuthenticatedPrincipal(PUBLIC_ID, UserRole.COMPANY), null));
+        var message = MessageBuilder.createMessage(new byte[0], accessor.getMessageHeaders());
+
+        assertThatThrownBy(() -> interceptor.preSend(message, channel))
+                .isInstanceOf(AccessDeniedException.class);
     }
 
     private String buildLegacyToken() {

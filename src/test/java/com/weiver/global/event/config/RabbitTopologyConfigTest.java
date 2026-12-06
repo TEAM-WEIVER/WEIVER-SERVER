@@ -1,6 +1,13 @@
 package com.weiver.global.event.config;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.rabbitmq.client.Channel;
+import com.weiver.global.event.consumer.DomainEventDispatcher;
+import com.weiver.global.event.consumer.DomainEventListener;
+import com.weiver.global.event.dto.EventEnvelope;
+import com.weiver.global.event.dto.EventType;
+import com.weiver.global.event.util.EventRoutingKeys;
+import com.weiver.global.event.validation.EventEnvelopeValidator;
 import com.rabbitmq.client.Connection;
 import com.rabbitmq.client.ConnectionFactory;
 import com.rabbitmq.client.GetResponse;
@@ -9,8 +16,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.amqp.core.Binding;
 import org.springframework.amqp.core.Queue;
+import org.springframework.amqp.core.Message;
+import org.springframework.amqp.core.MessageProperties;
 import org.springframework.amqp.core.TopicExchange;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.testcontainers.containers.RabbitMQContainer;
@@ -19,6 +29,9 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -108,5 +121,32 @@ class RabbitTopologyConfigTest {
         assertThat(deadLetter.getEnvelope().getRoutingKey()).isEqualTo(routingKey);
         assertThat(channel.messageCount(targetDlq)).isZero();
         assertThat(channel.messageCount(otherDlq)).isZero();
+    }
+
+    @DisplayName("기업 결과 핸들러가 없는 버전은 늦은 회신을 공유 Spring DLQ로 보낸다")
+    @ParameterizedTest
+    @EnumSource(value = EventType.class, names = {"JD_ANALYSIS_COMPLETED", "MATCHING_COMPLETED"})
+    void missingCompanyHandlerDeadLettersLateReply(EventType type) throws Exception {
+        var mapper = new ObjectMapper().findAndRegisterModules();
+        var listener = new DomainEventListener(mapper, new EventEnvelopeValidator(),
+                new DomainEventDispatcher(List.of()));
+        String routingKey = EventRoutingKeys.from(type);
+        byte[] body = mapper.writeValueAsBytes(EventEnvelope.result(type, Map.of("jd_id", 10),
+                UUID.randomUUID().toString(), UUID.randomUUID().toString()));
+        channel.basicPublish(properties.domainExchange(), routingKey, null, body);
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                assertThat(channel.messageCount(properties.springQueue())).isEqualTo(1));
+
+        GetResponse received = channel.basicGet(properties.springQueue(), false);
+        var headers = new MessageProperties();
+        headers.setDeliveryTag(received.getEnvelope().getDeliveryTag());
+        listener.onMessage(new Message(received.getBody(), headers), channel);
+
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
+                assertThat(channel.messageCount(properties.springDlq())).isEqualTo(1));
+        GetResponse deadLetter = channel.basicGet(properties.springDlq(), true);
+        assertThat(deadLetter.getBody()).isEqualTo(body);
+        assertThat(deadLetter.getEnvelope().getRoutingKey()).isEqualTo(routingKey);
+        assertThat(channel.messageCount(properties.aiDlq())).isZero();
     }
 }

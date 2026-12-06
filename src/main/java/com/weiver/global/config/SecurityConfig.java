@@ -63,10 +63,7 @@ public class SecurityConfig {
                 .csrfTokenRequestHandler(requestHandler)
                 .ignoringRequestMatchers(
                         Stream.concat(
-                                Stream.concat(
-                                        WhiteListConfig.applicantAuthWhitelist().stream(),
-                                        WhiteListConfig.companyAuthWhitelist().stream()
-                                ),
+                                WhiteListConfig.applicantAuthWhitelist().stream(),
                                 Stream.of(
                                         "/api/auth/applicants/password",
                                         "/ws", "/ws/**", "/ws-sockjs", "/ws-sockjs/**"
@@ -106,10 +103,6 @@ public class SecurityConfig {
                         .requestMatchers(
                                 HttpMethod.POST,
                                 WhiteListConfig.applicantAuthWhitelist().toArray(String[]::new)
-                        ).permitAll()
-                        .requestMatchers(
-                                HttpMethod.POST,
-                                WhiteListConfig.companyAuthWhitelist().toArray(String[]::new)
                         ).permitAll()
                         .requestMatchers(HttpMethod.PATCH, "/api/auth/applicants/password").permitAll()
                         .requestMatchers(HttpMethod.GET, WhiteListConfig.KAKAO_CALLBACK_PATH).permitAll()

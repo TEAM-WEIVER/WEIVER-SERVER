@@ -15,7 +15,6 @@ import com.weiver.matching.repository.MatchResultRepository;
 import com.weiver.notification.domain.Notification;
 import com.weiver.notification.dto.response.NotificationResponseDTO;
 import com.weiver.notification.repository.NotificationRepository;
-import com.weiver.notification.service.NotificationScheduler;
 import com.weiver.notification.type.NotificationType;
 import jakarta.persistence.EntityManager;
 import org.hibernate.SessionFactory;
@@ -39,7 +38,6 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.time.LocalDate;
-import java.time.LocalDateTime;
 import java.sql.SQLException;
 import java.sql.DriverManager;
 import java.nio.file.Files;
@@ -57,7 +55,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @DataJpaTest(properties = "spring.jpa.properties.hibernate.generate_statistics=true")
 @Testcontainers
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-@Import({MatchingResultReplacementService.class, NotificationScheduler.class, MatchingProcessingLockRepository.class,
+@Import({MatchingResultReplacementService.class, MatchingProcessingLockRepository.class,
         MatchingResultReplacementServiceIntegrationTest.Config.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class MatchingResultReplacementServiceIntegrationTest {
@@ -76,7 +74,6 @@ class MatchingResultReplacementServiceIntegrationTest {
     static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:15-alpine");
 
     @Autowired private MatchingResultReplacementService replacementService;
-    @Autowired private NotificationScheduler scheduler;
     @Autowired private NotificationRepository notificationRepository;
     @Autowired private EntityManager entityManager;
     @Autowired private PlatformTransactionManager transactionManager;
@@ -92,25 +89,24 @@ class MatchingResultReplacementServiceIntegrationTest {
 
         // when
         replacementService.replace(eventId, data(fixture, 90f));
-        scheduler.generateGroupedMatchingNotifications();
         Long newMatchId = currentMatchId(fixture);
         replacementService.replace(eventId, data(fixture, 20f));
-        scheduler.generateGroupedMatchingNotifications();
 
         // then
         assertThat(currentMatchId(fixture)).isEqualTo(newMatchId).isNotEqualTo(fixture.matchId());
         var notifications = notificationRepository.findSliceByCompanyPublicId(
                 fixture.companyPublicId(), PageRequest.of(0, 20));
-        assertThat(notifications.getContent()).hasSize(2);
+        assertThat(notifications.getContent()).hasSize(1);
         Notification old = notifications.stream()
                 .filter(n -> n.getNotificationId().equals(fixture.notificationId())).findFirst().orElseThrow();
         assertThat(old.getMatchId()).isEqualTo(fixture.matchId());
         assertThat(old.getIsRead()).isTrue();
         assertThat(old.getMessage()).isEqualTo("기존 알림");
         assertThat(NotificationResponseDTO.from(old).jdId()).isEqualTo(fixture.jdId());
-        var counts = notificationRepository.countNewApplicantsByJdIds(List.of(fixture.jdId()));
-        assertThat(counts).hasSize(1);
-        assertThat(counts.getFirst()[1]).isEqualTo(1L);
+        Float score = new TransactionTemplate(transactionManager).execute(status ->
+                entityManager.createQuery("select m.finalScore from MatchResult m where m.matchId = :id", Float.class)
+                        .setParameter("id", newMatchId).getSingleResult());
+        assertThat(score).isEqualTo(90f);
     }
 
     @Test
@@ -158,127 +154,6 @@ class MatchingResultReplacementServiceIntegrationTest {
                         .setParameter("id", eventId).getSingleResult());
         assertThat(processedCount).isEqualTo(1L);
         assertThat(currentMatchId(fixture)).isNotEqualTo(fixture.matchId());
-    }
-
-    @Test
-    @DisplayName("공고별 집계는 미알림만 세고 최신 시각이 같으면 큰 ID를 대표로 선택한다")
-    void scheduler_AggregatesUnnotifiedAndChoosesLatestRepresentative() {
-        // given
-        Fixture fixture = fixture();
-        LocalDateTime latest = LocalDateTime.of(2026, 11, 6, 12, 0);
-        Long representativeId = new TransactionTemplate(transactionManager).execute(status -> {
-            persistUnnotifiedMatch(fixture, latest);
-            Long representative = persistUnnotifiedMatch(fixture, latest);
-            persistUnnotifiedMatch(fixture, latest.minusHours(1));
-            return representative;
-        });
-
-        // when
-        var statistics = entityManager.getEntityManagerFactory().unwrap(SessionFactory.class).getStatistics();
-        long beforeAggregate = statistics.getPrepareStatementCount();
-        var groups = matchResultRepository.findUnnotifiedGroups();
-        assertThat(statistics.getPrepareStatementCount() - beforeAggregate).isEqualTo(1L);
-        var group = groups.stream()
-                .filter(g -> g.jdId().equals(fixture.jdId())).findFirst().orElseThrow();
-        long beforeBatch = statistics.getPrepareStatementCount();
-        scheduler.generateGroupedMatchingNotifications();
-        // 잠금 SELECT + 집계 SELECT + 공고별 알림 INSERT + 벌크 UPDATE. 회사 프록시는 SELECT하지 않는다.
-        assertThat(statistics.getPrepareStatementCount() - beforeBatch).isEqualTo(groups.size() + 3L);
-
-        // then
-        assertThat(group.matchCount()).isEqualTo(3L);
-        assertThat(group.title()).isEqualTo("공고");
-        assertThat(group.latestCreateTime()).isEqualTo(latest);
-        assertThat(group.representativeMatchId()).isEqualTo(representativeId);
-        var notifications = notificationRepository.findSliceByCompanyPublicId(
-                fixture.companyPublicId(), PageRequest.of(0, 20));
-        assertThat(notifications.getContent()).hasSize(2);
-        Notification generated = notifications.stream().filter(n -> !n.getIsRead()).findFirst().orElseThrow();
-        assertThat(generated.getMessage()).isEqualTo("[공고] 공고에 3건의 새로운 매칭이 있습니다.");
-        assertThat(generated.getMatchId()).isEqualTo(representativeId);
-        assertThat(matchResultRepository.findUnnotifiedGroups()).noneMatch(g -> g.jdId().equals(fixture.jdId()));
-    }
-
-    @Test
-    @DisplayName("다른 트랜잭션이 잠금을 보유하면 배치를 건너뛰고 해제 후 정규 실행에서 처리한다")
-    void scheduler_SkipsContendedLockThenProcessesAfterRelease() {
-        // given
-        Fixture fixture = fixture();
-        markPending(fixture);
-        try (var executor = Executors.newSingleThreadExecutor()) {
-            new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
-                processingLockRepository.lock();
-
-                // when: 별도 연결에서 실행되는 스케줄러는 즉시 종료한다.
-                var skipped = executor.submit(scheduler::generateGroupedMatchingNotifications);
-                try {
-                    skipped.get(5, TimeUnit.SECONDS);
-                } catch (Exception e) {
-                    throw new AssertionError("잠금 경합 시 배치는 대기하지 않아야 합니다.", e);
-                }
-
-                // then
-                assertThat(notificationCount(fixture)).isEqualTo(1L);
-                assertThat(matchResultRepository.findUnnotifiedGroups())
-                        .anyMatch(g -> g.jdId().equals(fixture.jdId()));
-            });
-        }
-        scheduler.generateGroupedMatchingNotifications();
-        assertThat(notificationCount(fixture)).isEqualTo(2L);
-    }
-
-    @Test
-    @DisplayName("배치 중 결과 교체는 잠금을 기다리고 교체된 결과는 다음 배치에서 알림 처리된다")
-    void replacement_WaitsForBatchAndLeavesNewResultsForNextBatch() throws Exception {
-        // given
-        Fixture fixture = fixture();
-        markPending(fixture);
-        try (var executor = Executors.newSingleThreadExecutor()) {
-            var replacement = new TransactionTemplate(transactionManager).execute(status -> {
-                processingLockRepository.lock();
-                var future = executor.submit(() -> replacementService.replace(
-                        UUID.randomUUID().toString(), data(fixture, 90f)));
-                awaitAdvisoryWaiter();
-                assertThat(future.isDone()).isFalse();
-
-                // when: 잠금을 보유한 배치가 기존 결과를 알림 처리한다.
-                scheduler.generateGroupedMatchingNotifications();
-                assertThat(currentMatchId(fixture)).isEqualTo(fixture.matchId());
-                return future;
-            });
-            replacement.get(10, TimeUnit.SECONDS);
-        }
-
-        // then
-        assertThat(currentMatchId(fixture)).isNotEqualTo(fixture.matchId());
-        assertThat(notificationCount(fixture)).isEqualTo(2L);
-        assertThat(matchResultRepository.findUnnotifiedGroups())
-                .anyMatch(g -> g.jdId().equals(fixture.jdId()));
-        scheduler.generateGroupedMatchingNotifications();
-        assertThat(notificationCount(fixture)).isEqualTo(3L);
-        assertThat(matchResultRepository.findUnnotifiedGroups())
-                .noneMatch(g -> g.jdId().equals(fixture.jdId()));
-    }
-
-    @Test
-    @DisplayName("배치 트랜잭션 실패 시 생성 알림과 벌크 상태 갱신이 함께 롤백된다")
-    void scheduler_RollsBackNotificationsAndBulkUpdateTogether() {
-        // given
-        Fixture fixture = fixture();
-        markPending(fixture);
-
-        // when
-        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
-            scheduler.generateGroupedMatchingNotifications();
-            status.setRollbackOnly();
-        });
-
-        // then
-        assertThat(notificationCount(fixture)).isEqualTo(1L);
-        assertThat(matchResultRepository.findUnnotifiedGroups())
-                .anyMatch(g -> g.jdId().equals(fixture.jdId()));
-        scheduler.generateGroupedMatchingNotifications();
-        assertThat(notificationCount(fixture)).isEqualTo(2L);
     }
 
     @Test
@@ -418,30 +293,6 @@ class MatchingResultReplacementServiceIntegrationTest {
             }
         }
         throw new AssertionError("결과 교체가 advisory lock을 기다리지 않았습니다.");
-    }
-
-    private Long notificationCount(Fixture fixture) {
-        return new TransactionTemplate(transactionManager).execute(status ->
-                entityManager.createQuery("SELECT COUNT(n) FROM Notification n WHERE n.jdId = :id", Long.class)
-                        .setParameter("id", fixture.jdId()).getSingleResult());
-    }
-
-    private void markPending(Fixture fixture) {
-        new TransactionTemplate(transactionManager).executeWithoutResult(status ->
-                entityManager.createQuery("UPDATE MatchResult m SET m.isNotified = false WHERE m.matchId = :id")
-                        .setParameter("id", fixture.matchId()).executeUpdate());
-    }
-
-    private Long persistUnnotifiedMatch(Fixture fixture, LocalDateTime createTime) {
-        String suffix = UUID.randomUUID().toString();
-        Applicant applicant = Applicant.builder().email(suffix + "@test.com").password("encoded").build();
-        entityManager.persist(applicant);
-        MatchResult match = MatchResult.builder().jobPosting(entityManager.getReference(JobPosting.class, fixture.jdId()))
-                .applicant(applicant).build();
-        entityManager.persist(match);
-        entityManager.createNativeQuery("UPDATE match_results SET create_time = :time WHERE match_id = :id")
-                .setParameter("time", createTime).setParameter("id", match.getMatchId()).executeUpdate();
-        return match.getMatchId();
     }
 
     private MatchingCompletedData data(Fixture fixture, float score) {

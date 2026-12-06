@@ -58,6 +58,9 @@ public class AuthServiceImpl implements AuthService {
 
         String publicId = jwtTokenProvider.getPublicId(refreshToken);
         UserRole userRole = jwtTokenProvider.getRole(refreshToken);
+        if (userRole != UserRole.APPLICANT) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
 
         long tokenVersion = tokenVersionRepository.getCurrentVersion(publicId, userRole);
 
