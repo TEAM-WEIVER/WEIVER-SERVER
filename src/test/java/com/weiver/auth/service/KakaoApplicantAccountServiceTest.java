@@ -26,6 +26,7 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -47,10 +48,12 @@ class KakaoApplicantAccountServiceTest {
     @Mock private ApplicantEmailVerificationRepository emailVerificationRepository;
     @Mock private ApplicantAuthService applicantAuthService;
     @Mock private PasswordEncoder passwordEncoder;
+    @Mock private KakaoOAuthClient kakaoOAuthClient;
     @InjectMocks private KakaoApplicantAccountService accountService;
 
     @Test
     void completeSignup_usesVerifiedKakaoEmailAndCreatesPasswordlessAccount() {
+        when(kakaoOAuthClient.isConnected(KAKAO_USER_ID)).thenReturn(true);
         when(applicantRepository.saveAndFlush(any(Applicant.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         String publicId = accountService.completeSignup(
@@ -69,6 +72,7 @@ class KakaoApplicantAccountServiceTest {
 
     @Test
     void completeSignup_usesEmailVerifiedByWeiverWhenChosenEmailDiffers() {
+        when(kakaoOAuthClient.isConnected(KAKAO_USER_ID)).thenReturn(true);
         when(emailVerificationRepository.findAndDeleteVerifiedToken("email-token")).thenReturn(Optional.of(EMAIL));
         when(applicantRepository.saveAndFlush(any(Applicant.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
@@ -114,6 +118,36 @@ class KakaoApplicantAccountServiceTest {
                 .isThrownBy(() -> accountService.completeSignup(new KakaoProfile(KAKAO_USER_ID, EMAIL),
                         new KakaoSignupCompleteRequestDTO("signup-token", null, null, AGREEMENTS)))
                 .satisfies(error -> assertThat(error.getCode()).isEqualTo(ErrorCode.SIGNUP_NOT_COMPLETED));
+        verify(kakaoAccountRepository, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void completeSignup_rejectsPreUnlinkTicketBeforePersistingApplicant() {
+        assertThatExceptionOfType(BusinessException.class)
+                .isThrownBy(() -> accountService.completeSignup(new KakaoProfile(KAKAO_USER_ID, EMAIL),
+                        new KakaoSignupCompleteRequestDTO("signup-token", null, null, AGREEMENTS)))
+                .satisfies(error -> assertThat(error.getCode()).isEqualTo(ErrorCode.INVALID_SIGNUP_TOKEN));
+
+        var order = inOrder(kakaoAccountRepository, kakaoOAuthClient);
+        order.verify(kakaoAccountRepository).lockKakaoUser(KAKAO_USER_ID);
+        order.verify(kakaoOAuthClient).isConnected(KAKAO_USER_ID);
+        verify(applicantRepository, never()).saveAndFlush(any());
+        verify(kakaoAccountRepository, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void completeLink_rejectsPreUnlinkTicketBeforeSavingLink() {
+        when(applicantRepository.findByPublicIdAndDeletedFalseForUpdate(PUBLIC_ID))
+                .thenReturn(Optional.of(applicant("old-hash")));
+
+        assertThatExceptionOfType(BusinessException.class)
+                .isThrownBy(() -> accountService.completeLink(PUBLIC_ID, KAKAO_USER_ID))
+                .satisfies(error -> assertThat(error.getCode()).isEqualTo(ErrorCode.INVALID_KAKAO_OAUTH_TICKET));
+
+        var order = inOrder(kakaoAccountRepository, applicantRepository, kakaoOAuthClient);
+        order.verify(kakaoAccountRepository).lockKakaoUser(KAKAO_USER_ID);
+        order.verify(applicantRepository).findByPublicIdAndDeletedFalseForUpdate(PUBLIC_ID);
+        order.verify(kakaoOAuthClient).isConnected(KAKAO_USER_ID);
         verify(kakaoAccountRepository, never()).saveAndFlush(any());
     }
 

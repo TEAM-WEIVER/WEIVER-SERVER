@@ -27,7 +27,9 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeoutException;
 
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -119,6 +121,48 @@ class ApplicantKakaoAccountRepositoryTest {
             assertThat(applicantRepository.findByEmailAndDeletedFalse(loser)).isEmpty();
         } finally {
             executor.shutdownNow();
+        }
+    }
+
+    @Test
+    @DisplayName("연결 행이 없어도 같은 카카오 ID는 트랜잭션 종료까지 직렬화한다")
+    void lockKakaoUserSerializesTransactionsEvenWithoutAnExistingLink() throws Exception {
+        long kakaoId = 93035L;
+        assertThat(repository.findByKakaoUserId(kakaoId)).isEmpty();
+        CountDownLatch holderLocked = new CountDownLatch(1);
+        CountDownLatch releaseHolder = new CountDownLatch(1);
+        CountDownLatch waiterStarted = new CountDownLatch(1);
+
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+            Future<?> holder = executor.submit(() -> transaction.executeWithoutResult(status -> {
+                repository.lockKakaoUser(kakaoId);
+                holderLocked.countDown();
+                await(releaseHolder);
+            }));
+            try {
+                await(holderLocked);
+                Future<?> waiter = executor.submit(() -> transaction.executeWithoutResult(status -> {
+                    waiterStarted.countDown();
+                    repository.lockKakaoUser(kakaoId);
+                }));
+                await(waiterStarted);
+                assertThatThrownBy(() -> waiter.get(250, MILLISECONDS)).isInstanceOf(TimeoutException.class);
+                releaseHolder.countDown();
+                holder.get(5, SECONDS);
+                waiter.get(5, SECONDS);
+            } finally {
+                releaseHolder.countDown();
+            }
+        }
+    }
+
+    private void await(CountDownLatch latch) {
+        try {
+            assertThat(latch.await(5, SECONDS)).isTrue();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(e);
         }
     }
 

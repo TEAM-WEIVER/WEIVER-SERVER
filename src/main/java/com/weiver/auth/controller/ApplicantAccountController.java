@@ -2,11 +2,13 @@ package com.weiver.auth.controller;
 
 import com.weiver.auth.dto.request.ApplicantPasswordSetupRequestDTO;
 import com.weiver.auth.dto.response.ApplicantLoginMethodsResponseDTO;
+import com.weiver.auth.service.ApplicantAccountRemovalService;
 import com.weiver.auth.service.KakaoApplicantAccountService;
 import com.weiver.auth.service.KakaoOAuthService;
 import com.weiver.global.common.ApiResponse;
 import com.weiver.global.exception.BusinessException;
 import com.weiver.global.exception.ErrorCode;
+import com.weiver.global.security.cookie.CookieProvider;
 import com.weiver.global.security.jwt.BearerTokenResolver;
 import com.weiver.global.security.principal.AuthenticatedPrincipal;
 import io.swagger.v3.oas.annotations.Operation;
@@ -14,11 +16,14 @@ import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.CookieValue;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -36,8 +41,32 @@ public class ApplicantAccountController {
     private final KakaoApplicantAccountService accountService;
     private final KakaoOAuthService kakaoOAuthService;
     private final BearerTokenResolver bearerTokenResolver;
+    private final ApplicantAccountRemovalService accountRemovalService;
+    private final CookieProvider cookieProvider;
 
-    @Operation(summary = "내 로그인 수단 조회")
+    @Operation(
+            summary = "카카오 로그인 연결 해제",
+            description = "이메일 비밀번호를 설정한 회원이 카카오 연결을 해제합니다. 해제 후 이메일로 다시 로그인할 수 있습니다."
+    )
+    @DeleteMapping("/kakao")
+    public ResponseEntity<ApiResponse<Void>> unlinkKakao(
+            @AuthenticationPrincipal @Parameter(hidden = true) AuthenticatedPrincipal principal,
+            @Parameter(hidden = true) HttpServletResponse response) {
+        if (principal == null) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        }
+
+        if (accountRemovalService.unlinkKakao(principal.publicId())) {
+            response.addHeader(HttpHeaders.SET_COOKIE, cookieProvider.createExpiredRefreshTokenCookie().toString());
+        }
+        return ResponseEntity.ok(ApiResponse.success(200, null, "카카오 연결을 해제했습니다."));
+    }
+
+    @Operation(
+            summary = "내 로그인 수단 조회",
+            description = "카카오만 연결된 회원이 카카오에서 직접 연결을 끊으면 WEIVER 회원도 탈퇴됩니다. "
+                    + "탈퇴를 원하지 않으면 해제 전에 이메일 비밀번호를 설정해야 합니다."
+    )
     @GetMapping("/login-methods")
     public ResponseEntity<ApiResponse<ApplicantLoginMethodsResponseDTO>> getLoginMethods(
             @AuthenticationPrincipal @Parameter(hidden = true) AuthenticatedPrincipal principal) {

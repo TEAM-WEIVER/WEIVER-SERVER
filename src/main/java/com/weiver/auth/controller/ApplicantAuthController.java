@@ -13,6 +13,7 @@ import com.weiver.auth.dto.response.ApplicantLoginResponseDTO;
 import com.weiver.auth.dto.response.ApplicantPasswordVerifyResponseDTO;
 import com.weiver.auth.dto.response.ApplicantSignupInitResponseDTO;
 import com.weiver.auth.dto.response.ApplicantSignupResponseDTO;
+import com.weiver.auth.service.ApplicantAccountRemovalService;
 import com.weiver.auth.service.ApplicantAuthService;
 import com.weiver.auth.service.dto.ApplicantLoginResult;
 import com.weiver.global.common.ApiResponse;
@@ -41,6 +42,7 @@ import org.springframework.web.bind.annotation.*;
 public class ApplicantAuthController {
 
     private final ApplicantAuthService applicantAuthService;
+    private final ApplicantAccountRemovalService accountRemovalService;
     private final CookieProvider cookieProvider;
 
     @Operation(
@@ -152,8 +154,8 @@ public class ApplicantAuthController {
 
     @Operation(
             summary = "회원 탈퇴",
-            description = "현재 로그인한 구직자 계정을 탈퇴 처리합니다.<br>" +
-                    "탈퇴 성공 시 저장된 Refresh Token을 삭제하고 Refresh Token Cookie를 즉시 만료시킵니다.<br>" +
+            description = "현재 로그인한 구직자 계정과 회원 데이터를 삭제합니다. 카카오가 연결되어 있으면 함께 해제합니다.<br>" +
+                    "탈퇴 성공 시 기존 세션을 무효화하고 Refresh Token Cookie를 만료시킵니다.<br>" +
                     "Authorization Header에 Bearer Access Token이 필요합니다."
     )
     @SecurityRequirement(name = "bearerAuth")
@@ -167,7 +169,7 @@ public class ApplicantAuthController {
     ) {
         if (principal == null) throw new BusinessException(ErrorCode.UNAUTHORIZED);
 
-        applicantAuthService.withdraw(principal.publicId());
+        accountRemovalService.withdraw(principal.publicId());
 
         ResponseCookie expiredRefreshTokenCookie = cookieProvider.createExpiredRefreshTokenCookie();
 

@@ -45,6 +45,7 @@ class InterviewQuestionVoiceServiceTest {
 
     private final UUID sessionId = UUID.randomUUID();
 
+    @Mock private ApplicantVoiceTaskGuard taskGuard;
     @Mock private SpeechSynthesizer speechSynthesizer;
     @Mock private S3Service s3Service;
     @Mock private SimpMessagingTemplate messagingTemplate;
@@ -54,6 +55,10 @@ class InterviewQuestionVoiceServiceTest {
 
     @BeforeEach
     void setUp() {
+        org.mockito.Mockito.lenient().doAnswer(call -> {
+            call.getArgument(1, Runnable.class).run();
+            return null;
+        }).when(taskGuard).runForExistingApplicant(eq(APPLICANT_PUBLIC_ID), any(Runnable.class));
         voiceService = serviceWithMaxQueueWait(Duration.ofSeconds(5));
     }
 
@@ -65,7 +70,7 @@ class InterviewQuestionVoiceServiceTest {
                 new SpeechProperties.Executor(4, 8, 50, maxQueueWait));
         return new InterviewQuestionVoiceService(
                 speechSynthesizer, s3Service, messagingTemplate, ttsExecutor,
-                new SpeechProperties(base.stt(), withWait));
+                new SpeechProperties(base.stt(), withWait), taskGuard);
     }
 
     private QuestionVoiceCommand command() {

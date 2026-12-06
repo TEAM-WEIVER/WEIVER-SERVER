@@ -39,7 +39,7 @@ public enum ErrorCode {
     // ===================== APPLICANT =====================
     APPLICANT_NOT_FOUND("APPLICANT_NOT_FOUND", HttpStatus.NOT_FOUND, "존재하지 않는 사용자입니다."),
     APPLICANT_ALREADY_EXISTS("APPLICANT_ALREADY_EXISTS", HttpStatus.CONFLICT, "이미 가입된 사용자입니다."),
-    KAKAO_WITHDRAWAL_UNAVAILABLE("KAKAO_WITHDRAWAL_UNAVAILABLE", HttpStatus.CONFLICT, "현재 카카오가 연결된 계정의 탈퇴를 처리할 수 없습니다."),
+    KAKAO_PASSWORD_REQUIRED("KAKAO_PASSWORD_REQUIRED", HttpStatus.CONFLICT, "카카오 연결을 해제하려면 이메일 비밀번호를 먼저 설정해 주세요."),
     INVALID_PASSWORD("INVALID_PASSWORD", HttpStatus.UNAUTHORIZED, "비밀번호가 올바르지 않습니다."),
     INVALID_CURRENT_PASSWORD("INVALID_CURRENT_PASSWORD", HttpStatus.BAD_REQUEST, "현재 비밀번호가 올바르지 않습니다."),
     INVALID_PASSWORD_REAUTH_TOKEN("INVALID_PASSWORD_REAUTH_TOKEN", HttpStatus.BAD_REQUEST, "비밀번호 재인증이 만료되었거나 유효하지 않습니다."),

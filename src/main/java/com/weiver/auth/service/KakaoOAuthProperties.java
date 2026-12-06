@@ -13,7 +13,10 @@ public record KakaoOAuthProperties(
         String clientSecret,
         URI redirectUri,
         URI frontendReturnUri,
-        URI localFrontendReturnUri
+        URI localFrontendReturnUri,
+        String appId,
+        String adminKey,
+        String primaryAdminKey
 ) {
     void requireLoginConfiguration() {
         if (!StringUtils.hasText(clientId) || !StringUtils.hasText(clientSecret)
@@ -26,6 +29,18 @@ public record KakaoOAuthProperties(
     boolean isLocalOrigin(String origin) {
         return origin != null && isBrowserUri(localFrontendReturnUri) && localFrontendReturnUri.getQuery() == null
                 && origin.equals(localFrontendReturnUri.getScheme() + "://" + localFrontendReturnUri.getRawAuthority());
+    }
+
+    String requireAdminAuthorization() {
+        if (!StringUtils.hasText(adminKey)) {
+            throw new BusinessException(ErrorCode.KAKAO_OAUTH_UNAVAILABLE);
+        }
+        return "KakaoAK " + adminKey;
+    }
+
+    @Override
+    public String toString() {
+        return "KakaoOAuthProperties";
     }
 
     private static boolean isBrowserUri(URI uri) {

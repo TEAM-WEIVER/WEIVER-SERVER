@@ -14,6 +14,7 @@ import com.weiver.auth.dto.request.ApplicantSignupInitRequestDTO;
 import com.weiver.auth.dto.response.ApplicantEmailVerifyResponseDTO;
 import com.weiver.auth.dto.response.ApplicantPasswordVerifyResponseDTO;
 import com.weiver.auth.dto.response.ApplicantSignupInitResponseDTO;
+import com.weiver.auth.service.ApplicantAccountRemovalService;
 import com.weiver.auth.service.ApplicantAuthService;
 import com.weiver.auth.service.dto.ApplicantLoginResult;
 import com.weiver.global.common.UserRole;
@@ -64,6 +65,7 @@ public class ApplicantAuthControllerTest {
     private ObjectMapper objectMapper;
 
     @MockitoBean private ApplicantAuthService applicantAuthService;
+    @MockitoBean private ApplicantAccountRemovalService accountRemovalService;
     @MockitoBean private CookieProvider cookieProvider;
     @MockitoBean private BearerTokenResolver bearerTokenResolver;
     @MockitoBean private RefreshTokenCookieResolver refreshTokenCookieResolver;
@@ -304,28 +306,28 @@ public class ApplicantAuthControllerTest {
                     .andExpect(header().string(HttpHeaders.SET_COOKIE, containsString("refreshToken=")))
                     .andExpect(jsonPath("$.message").value("회원탈퇴에 성공했습니다."));
 
-            verify(applicantAuthService).withdraw(publicId);
+            verify(accountRemovalService).withdraw(publicId);
         } finally {
             SecurityContextHolder.clearContext();
         }
     }
 
     @Test
-    @DisplayName("카카오 연결 회원 탈퇴 제한은 409 오류로 응답하고 쿠키를 만료하지 않는다")
-    void withdraw_linkedKakaoAccount_returnsConflictWithoutExpiringCookie() throws Exception {
+    @DisplayName("카카오 호출 실패로 탈퇴가 실패하면 502 오류로 응답하고 쿠키를 만료하지 않는다")
+    void withdraw_providerFailure_doesNotExpireCookie() throws Exception {
         String publicId = "uuid-kakao-applicant";
         AuthenticatedPrincipal principal = new AuthenticatedPrincipal(publicId, UserRole.APPLICANT);
         UsernamePasswordAuthenticationToken auth = new UsernamePasswordAuthenticationToken(
                 principal, null, List.of(new SimpleGrantedAuthority("ROLE_APPLICANT"))
         );
-        doThrow(new BusinessException(ErrorCode.KAKAO_WITHDRAWAL_UNAVAILABLE))
-                .when(applicantAuthService).withdraw(publicId);
+        doThrow(new BusinessException(ErrorCode.KAKAO_PROVIDER_ERROR))
+                .when(accountRemovalService).withdraw(publicId);
         SecurityContextHolder.getContext().setAuthentication(auth);
 
         try {
             mockMvc.perform(delete("/api/auth/applicants/me"))
-                    .andExpect(status().isConflict())
-                    .andExpect(jsonPath("$.errorCode").value("KAKAO_WITHDRAWAL_UNAVAILABLE"))
+                    .andExpect(status().isBadGateway())
+                    .andExpect(jsonPath("$.errorCode").value("KAKAO_PROVIDER_ERROR"))
                     .andExpect(header().doesNotExist(HttpHeaders.SET_COOKIE));
         } finally {
             SecurityContextHolder.clearContext();
