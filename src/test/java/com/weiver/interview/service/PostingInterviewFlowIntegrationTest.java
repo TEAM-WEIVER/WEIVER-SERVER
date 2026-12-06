@@ -86,6 +86,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -216,7 +217,7 @@ class PostingInterviewFlowIntegrationTest {
         // 지원자 분석 COMPLETED와 기술 리포트 완료 상태 준비(현재 시작 조건, 지원자 단위)
         prepareCompletedApplicantAnalysis(owner);
 
-        // when: A에서 2번, B에서 1번 시작(쿨다운 때문에 세 세션을 먼저 시작해야 한다)
+        // when: A에서 2번, B에서 1번 시작
         UUID a1 = flow.startInterview(ownerId, new InterviewStartRequest("TECHNICAL", postingA)).interviewSessionId();
         UUID a2 = flow.startInterview(ownerId, new InterviewStartRequest("TECHNICAL", postingA)).interviewSessionId();
         UUID b1 = flow.startInterview(ownerId, new InterviewStartRequest("TECHNICAL", postingB)).interviewSessionId();
@@ -260,10 +261,14 @@ class PostingInterviewFlowIntegrationTest {
             assertThat(history.getDetail(ownerId, sessionId).status()).isEqualTo("FINISHED");
         }
 
-        // 첫 제출 뒤에는 새 시작이 쿨다운으로 막힌다(나머지 세션 제출은 시작 검사와 무관해 가능)
+        // 제출 뒤에도 같은 공고(A)·다른 공고(B)에서 새 면접을 바로 시작할 수 있고, 세션은 그 공고에 연결된다(#241)
         flow.requestAnalysis(a1, ownerId);
-        assertBusiness(() -> flow.startInterview(ownerId, new InterviewStartRequest("TECHNICAL", postingB)),
-                ErrorCode.INTERVIEW_COOLDOWN_NOT_EXPIRED);
+        UUID a3 = flow.startInterview(ownerId, new InterviewStartRequest("TECHNICAL", postingA)).interviewSessionId();
+        UUID b2 = flow.startInterview(ownerId, new InterviewStartRequest("TECHNICAL", postingB)).interviewSessionId();
+        assertThat(jobPostingIdOf(a3)).isEqualTo(postingIdOf(postingA));
+        assertThat(jobPostingIdOf(b2)).isEqualTo(postingIdOf(postingB));
+        assertThat(history.listByPosting(ownerId, postingB)).extracting(InterviewSessionSummaryResponseDTO::interviewSessionId)
+                .containsExactlyInAnyOrder(b1, b2);
         flow.requestAnalysis(a2, ownerId);
         flow.requestAnalysis(b1, ownerId);
 
@@ -287,8 +292,12 @@ class PostingInterviewFlowIntegrationTest {
         assertThat(history.getDetail(ownerId, a1).postingPublicId()).isEqualTo(postingA);
         assertThat(history.getDetail(ownerId, b1).postingPublicId()).isEqualTo(postingB);
         assertThat(history.getDetail(ownerId, legacy.getInterviewSessionId()).report()).isNull();
-        assertThat(history.listByPosting(ownerId, postingA)).extracting(InterviewSessionSummaryResponseDTO::status)
-                .containsOnly("REPORT_COMPLETED");
+        assertThat(history.listByPosting(ownerId, postingA))
+                .extracting(InterviewSessionSummaryResponseDTO::interviewSessionId, InterviewSessionSummaryResponseDTO::status)
+                .containsExactlyInAnyOrder(
+                        tuple(a1, "REPORT_COMPLETED"),
+                        tuple(a2, "REPORT_COMPLETED"),
+                        tuple(a3, "WAITING_FOR_QUESTION"));
     }
 
     private void prepareCompletedApplicantAnalysis(Applicant owner) {

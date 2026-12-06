@@ -9,13 +9,11 @@ import com.weiver.global.exception.BusinessException;
 import com.weiver.global.exception.ErrorCode;
 import com.weiver.interview.dto.response.InterviewAnalysisSubmitResponse;
 import com.weiver.interview.dto.response.InterviewAnswerAudioResponseDTO;
-import com.weiver.interview.dto.response.InterviewRemainingResponse;
 import com.weiver.interview.dto.response.InterviewSessionDetailResponseDTO;
 import com.weiver.interview.dto.response.InterviewSessionReportResponseDTO;
 import com.weiver.interview.service.InterviewHistoryService;
 import com.weiver.interview.service.InterviewAnswerVoiceService;
 import com.weiver.interview.service.InterviewFlowService;
-import com.weiver.interview.service.InterviewSessionService;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -32,7 +30,6 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
-import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
@@ -58,8 +55,6 @@ class InterviewControllerTest {
     @Autowired
     private MockMvc mockMvc;
 
-    @MockitoBean
-    private InterviewSessionService interviewSessionService;
     @MockitoBean
     private InterviewFlowService interviewFlowService;
     @MockitoBean
@@ -169,39 +164,13 @@ class InterviewControllerTest {
     }
 
     @Test
-    @DisplayName("면접 잔여 횟수 조회 성공 시 200과 응답 필드를 반환한다")
-    void getRemainingInterview_Success() throws Exception {
-        // given
-        String publicId = "applicant-public-id";
-        LocalDate reapplyDate = LocalDate.of(2026, 10, 8);
-        given(interviewSessionService.getRemainingInterview(eq(publicId)))
-                .willReturn(new InterviewRemainingResponse(1, 0, 21, reapplyDate, null));
-
-        // when, then
-        mockMvc.perform(get("/api/interviews/remaining")
-                        .with(customAuth(publicId))
-                        .contentType(MediaType.APPLICATION_JSON))
-                .andDo(print())
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("success"))
-                .andExpect(jsonPath("$.data.totalCount").value(1))
-                .andExpect(jsonPath("$.data.remainingCount").value(0))
-                .andExpect(jsonPath("$.data.reapplyDDay").value(21))
-                .andExpect(jsonPath("$.data.reapplyAvailableDate").value("2026-10-08"));
-
-        verify(interviewSessionService).getRemainingInterview(eq(publicId));
-    }
-
-    @Test
-    @DisplayName("면접 분석 요청 성공 시 200과 세션 상태·다음 응시 가능 시점을 반환한다")
+    @DisplayName("면접 분석 요청 성공 시 200과 세션 ID·상태만 반환하고 다음 응시 가능 시점은 없다")
     void requestInterviewAnalysis_Success() throws Exception {
         // given
         String publicId = "applicant-public-id";
         UUID sessionId = UUID.randomUUID();
-        LocalDateTime nextAvailableAt = LocalDateTime.of(2026, 10, 13, 14, 30);
         given(interviewFlowService.requestAnalysis(eq(sessionId), eq(publicId)))
-                .willReturn(new InterviewAnalysisSubmitResponse(
-                        sessionId, "TRANSCRIPT_SAVE_REQUESTED", nextAvailableAt));
+                .willReturn(new InterviewAnalysisSubmitResponse(sessionId, "TRANSCRIPT_SAVE_REQUESTED"));
 
         // when, then
         mockMvc.perform(post("/api/interviews/{interviewSessionId}/analysis", sessionId)
@@ -212,7 +181,7 @@ class InterviewControllerTest {
                 .andExpect(jsonPath("$.status").value("success"))
                 .andExpect(jsonPath("$.data.interview_session_id").value(sessionId.toString()))
                 .andExpect(jsonPath("$.data.status").value("TRANSCRIPT_SAVE_REQUESTED"))
-                .andExpect(jsonPath("$.data.next_available_interview_at").exists());
+                .andExpect(jsonPath("$.data.next_available_interview_at").doesNotExist());
 
         verify(interviewFlowService).requestAnalysis(eq(sessionId), eq(publicId));
     }
@@ -222,17 +191,6 @@ class InterviewControllerTest {
     void requestInterviewAnalysis_WithoutPrincipal_ThrowsUnauthorized() throws Exception {
         // when, then
         mockMvc.perform(post("/api/interviews/{interviewSessionId}/analysis", UUID.randomUUID())
-                        .contentType(MediaType.APPLICATION_JSON))
-                .andDo(print())
-                .andExpect(status().isUnauthorized())
-                .andExpect(jsonPath("$.errorCode").value("UNAUTHORIZED"));
-    }
-
-    @Test
-    @DisplayName("엣지 케이스: Principal이 없으면 면접 잔여 횟수 조회 시 UNAUTHORIZED 에러가 발생한다")
-    void getRemainingInterview_WithoutPrincipal_ThrowsUnauthorized() throws Exception {
-        // when, then
-        mockMvc.perform(get("/api/interviews/remaining")
                         .contentType(MediaType.APPLICATION_JSON))
                 .andDo(print())
                 .andExpect(status().isUnauthorized())
