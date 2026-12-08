@@ -111,13 +111,16 @@ private List<InterviewTurnDTO> transcript = new ArrayList<>();
 @JoinColumn(name = "applicant_id", nullable = false)
 private Applicant applicant;
 
-@OneToOne(fetch = FetchType.LAZY, cascade = CascadeType.ALL)
+@OneToOne(fetch = FetchType.LAZY)
 @JoinColumn(name = "applicant_id", nullable = false)
 @ToString.Exclude
 private Applicant applicant;
 ```
 
 - `@ManyToOne`(예: InterviewSession→Applicant, JobPosting→Company)와 `@OneToOne` 다수.
+- **`cascade`를 걸지 않는다.** 자식에서 부모 쪽으로 거는 cascade(예: 리포트→`Applicant`에 `CascadeType.ALL`)는
+  자식을 삭제할 때 부모까지 지울 수 있다. 연관 엔티티는 각자의 리포지토리로 명시적으로 저장·삭제한다.
+  연관 대상은 같은 트랜잭션에서 조회한 관리 상태 엔티티를 넘긴다.
 - **`@OneToMany`·`@ManyToMany`는 쓰지 않는다.** 항상 소유(단방향 `@ManyToOne`/`@OneToOne`) 쪽에서만
   참조한다. 역방향 컬렉션이 필요하면 리포지토리 조회(`findAllByApplicant`)로 가져온다.
 - 연관 필드에는 순환/지연로딩 문제 방지를 위해 **`@ToString.Exclude`** 를 붙인다
@@ -279,7 +282,7 @@ class JobPostingRepositoryTest {
 - [ ] `@Table(name=...)`·`@Column(name=...)`으로 이름을 명시했는가
 - [ ] PK가 `Long` IDENTITY이고 외부 노출용 `public_id`(UUID)를 별도로 두었는가
 - [ ] enum이 `@Enumerated(EnumType.STRING)`, 리스트/DTO는 `@JdbcTypeCode(SqlTypes.JSON)` jsonb인가
-- [ ] 연관관계가 LAZY이고 `@ToString.Exclude`가 있으며 `@OneToMany`/`@ManyToMany`를 쓰지 않았는가
+- [ ] 연관관계가 LAZY이고 `@ToString.Exclude`가 있으며 `@OneToMany`/`@ManyToMany`·`cascade`를 쓰지 않았는가
 - [ ] 상태 변경을 setter가 아니라 편의 메서드로 하는가
 
 **리포지토리**
