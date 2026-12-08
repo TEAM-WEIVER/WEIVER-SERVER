@@ -51,7 +51,7 @@ public class TechnicalSkillReport extends BaseTimeEntity {
     @Column(name = "role") // 소분류(ex. BACKEND)
     private String role;
 
-    @OneToOne(fetch = FetchType.LAZY, cascade = CascadeType.ALL)
+    @OneToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "applicant_id", nullable = false, unique = true)
     @ToString.Exclude
     private Applicant applicant;

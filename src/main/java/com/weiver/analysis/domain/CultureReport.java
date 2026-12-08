@@ -38,7 +38,7 @@ public class CultureReport extends BaseTimeEntity {
     @Column(name = "culturefit_tag", columnDefinition = "jsonb")
     private List<String> culturefitTag; // 컬처핏 리스트
 
-    @OneToOne(fetch = FetchType.LAZY, cascade = CascadeType.ALL)
+    @OneToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "applicant_id", nullable = false, unique = true)
     @ToString.Exclude
     private Applicant applicant;
