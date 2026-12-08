@@ -2,12 +2,14 @@ package com.weiver.interview.websocket;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.weiver.applicant.domain.Applicant;
 import com.weiver.global.exception.BusinessException;
 import com.weiver.global.exception.ErrorCode;
 import com.weiver.interview.dto.request.InterviewAnswerSubmitRequest;
 import com.weiver.interview.dto.request.InterviewStartRequest;
 import com.weiver.interview.dto.response.InterviewStartResponse;
 import com.weiver.interview.dto.response.InterviewWebSocketMessageResponse;
+import com.weiver.interview.domain.InterviewSession;
 import com.weiver.interview.service.InterviewFlowService;
 import com.weiver.interview.type.InterviewSessionStatus;
 import org.junit.jupiter.api.DisplayName;
@@ -15,13 +17,17 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.messaging.handler.annotation.MessageExceptionHandler;
+import org.springframework.messaging.handler.annotation.support.AnnotationExceptionHandlerMethodResolver;
 import org.springframework.messaging.simp.annotation.SendToUser;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 
 import java.lang.reflect.Method;
 import java.security.Principal;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -155,6 +161,75 @@ class InterviewWebSocketControllerTest {
         // then
         assertThat(response.type()).isEqualTo("ERROR");
         assertThat(response.errorCode()).isEqualTo("APPLICANT_ANALYSIS_NOT_COMPLETED");
+    }
+
+    @Test
+    @DisplayName("답변 제출 중 낙관적 락 충돌이 나면 ERROR 메시지로 INTERVIEW_SESSION_CONFLICT와 기본 메시지를 반환한다")
+    void handleOptimisticLockingFailure_SubmitAnswerConflict_ReturnsConflictError() {
+        // given: 실제로는 트랜잭션 커밋 시점에 서비스 프록시 밖으로 던져진다.
+        UUID sessionId = UUID.randomUUID();
+        InterviewAnswerSubmitRequest request = new InterviewAnswerSubmitRequest("S_01_00", 1, "답변");
+        given(interviewFlowService.submitAnswer(sessionId, APPLICANT_PUBLIC_ID, request))
+                .willThrow(new ObjectOptimisticLockingFailureException(InterviewSession.class, 1L));
+
+        // when
+        ObjectOptimisticLockingFailureException thrown = catchThrowableOfType(
+                ObjectOptimisticLockingFailureException.class,
+                () -> controller.submitAnswer(sessionId, request, principal()));
+        InterviewWebSocketMessageResponse response = controller.handleOptimisticLockingFailure(thrown);
+
+        // then
+        assertThat(response.type()).isEqualTo("ERROR");
+        assertThat(response.errorCode()).isEqualTo("INTERVIEW_SESSION_CONFLICT");
+        assertThat(response.message()).isEqualTo(ErrorCode.INTERVIEW_SESSION_CONFLICT.defaultMessage);
+        assertThat(response.interviewSessionId()).isNull();
+        assertThat(response.questionCode()).isNull();
+        assertThat(response.sequence()).isNull();
+    }
+
+    @Test
+    @DisplayName("낙관적 락 충돌 핸들러는 요청한 연결에만 /queue/interviews로 보낸다(broadcast=false)")
+    void handleOptimisticLockingFailure_SendsOnlyToRequestingSession() throws Exception {
+        // given
+        Method handler = InterviewWebSocketController.class.getMethod(
+                "handleOptimisticLockingFailure", ObjectOptimisticLockingFailureException.class);
+
+        // when
+        MessageExceptionHandler exceptionHandler = handler.getAnnotation(MessageExceptionHandler.class);
+        SendToUser sendToUser = handler.getAnnotation(SendToUser.class);
+
+        // then
+        assertThat(exceptionHandler.value()).containsExactly(ObjectOptimisticLockingFailureException.class);
+        assertThat(sendToUser.destinations()).containsExactly("/queue/interviews");
+        assertThat(sendToUser.broadcast()).isFalse();
+    }
+
+    @Test
+    @DisplayName("STOMP 예외 해석기는 낙관적 락 예외를 충돌 핸들러로, 업무 예외를 업무 예외 핸들러로 보낸다")
+    void exceptionHandlerResolver_RoutesEachExceptionToItsHandler() {
+        // given: Spring이 @MessageExceptionHandler를 고를 때 쓰는 해석기
+        AnnotationExceptionHandlerMethodResolver resolver =
+                new AnnotationExceptionHandlerMethodResolver(InterviewWebSocketController.class);
+
+        // when
+        Method conflictHandler = resolver.resolveMethod(
+                new ObjectOptimisticLockingFailureException(InterviewSession.class, 1L));
+        Method businessHandler = resolver.resolveMethod(new BusinessException(ErrorCode.BAD_REQUEST));
+
+        // then
+        assertThat(conflictHandler.getName()).isEqualTo("handleOptimisticLockingFailure");
+        assertThat(businessHandler.getName()).isEqualTo("handleBusinessException");
+    }
+
+    @Test
+    @DisplayName("면접 세션이 아닌 엔티티의 낙관적 락 예외는 ERROR 메시지로 바꾸지 않고 다시 던진다")
+    void handleOptimisticLockingFailure_NonInterviewEntity_Rethrows() {
+        // given: Hibernate는 @Version이 없어도 UPDATE/DELETE가 0행이면 같은 예외를 던진다.
+        ObjectOptimisticLockingFailureException exception =
+                new ObjectOptimisticLockingFailureException(Applicant.class, 1L);
+
+        // when & then
+        assertThatThrownBy(() -> controller.handleOptimisticLockingFailure(exception)).isSameAs(exception);
     }
 
     @Test

@@ -160,9 +160,14 @@ public class BusinessException extends RuntimeException {
 | `@Valid` 실패(`MethodArgumentNotValid`) | warn | 제외 | `VALIDATION_FAILED` + fieldErrors→`ErrorDetail` |
 | JSON 파싱(`HttpMessageNotReadable`) | warn | 제외 | `MALFORMED_JSON` |
 | 메서드/미디어타입/파라미터/타입 | warn | 제외 | `METHOD_NOT_ALLOWED` / `UNSUPPORTED_MEDIA_TYPE` / `BIND_FAILED` |
+| 낙관적 락 충돌(`ObjectOptimisticLockingFailureException`), 엔티티가 `InterviewSession`일 때 | warn | 제외 | `INTERVIEW_SESSION_CONFLICT`(409). 다른 엔티티는 fallback으로 넘긴다 |
 | 그 외 `Exception`(fallback) | `log.error(..., ex)` | **전송** | `INTERNAL_SERVER_ERROR` |
 
 - Spring MVC 표준 예외는 새 핸들러를 만들지 말고 **부모 메서드를 `@Override`** 한다.
+- 낙관적 락 충돌은 트랜잭션 커밋 시점에 나므로 서비스에서 잡지 않고 핸들러에서 바꾼다.
+  - Hibernate는 `@Version`이 없어도 UPDATE/DELETE 결과가 0행이면 같은 예외를 던진다. 그래서 엔티티 이름(FQCN)으로 대상을 좁힌다.
+  - STOMP는 `InterviewWebSocketController`의 `@MessageExceptionHandler`가 같은 기준으로 ERROR 메시지를 보낸다.
+  - 서버에서 자동 재시도는 하지 않는다.
 - `handleExceptionInternal`에서 5xx는 `log.error(..., ex)`(Sentry), 4xx는 `log.warn`(Sentry 제외).
 - 특례: `TOKEN_REUSE_DETECTED`면 refresh 쿠키 만료 `Set-Cookie`를 함께 내려 클라이언트를 강제 로그아웃한다.
 
