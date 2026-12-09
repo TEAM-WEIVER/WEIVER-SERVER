@@ -103,6 +103,7 @@ public enum ErrorCode {
     INTERVIEW_ANSWER_AUDIO_TOO_LARGE("INTERVIEW_ANSWER_AUDIO_TOO_LARGE", HttpStatus.PAYLOAD_TOO_LARGE, "답변 녹음 파일이 허용된 크기를 초과했습니다."),
     INTERVIEW_ANSWER_TOO_LONG("INTERVIEW_ANSWER_TOO_LONG", HttpStatus.BAD_REQUEST, "답변 녹음이 허용된 최대 시간을 초과했습니다."),
     INTERVIEW_ANSWER_NOT_RECOGNIZED("INTERVIEW_ANSWER_NOT_RECOGNIZED", HttpStatus.UNPROCESSABLE_ENTITY, "음성이 인식되지 않았습니다. 다시 녹음해 주세요."),
+    INTERVIEW_SESSION_CONFLICT("INTERVIEW_SESSION_CONFLICT", HttpStatus.CONFLICT, "면접 진행 상태가 동시에 변경되었습니다. 잠시 후 다시 시도해 주세요."),
 
     // ===================== MATCHING =====================
     MATCH_NOT_FOUND("MATCH_NOT_FOUND", HttpStatus.NOT_FOUND, "매칭 결과를 찾을 수 없습니다."),

@@ -2,6 +2,7 @@ package com.weiver.interview.websocket;
 
 import com.weiver.global.exception.BusinessException;
 import com.weiver.global.exception.ErrorCode;
+import com.weiver.interview.domain.InterviewSession;
 import com.weiver.interview.dto.request.InterviewAnswerSubmitRequest;
 import com.weiver.interview.dto.request.InterviewStartRequest;
 import com.weiver.interview.dto.response.InterviewStartResponse;
@@ -14,6 +15,7 @@ import org.springframework.messaging.handler.annotation.DestinationVariable;
 import org.springframework.messaging.handler.annotation.MessageExceptionHandler;
 import org.springframework.messaging.handler.annotation.MessageMapping;
 import org.springframework.messaging.simp.annotation.SendToUser;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.stereotype.Controller;
 import org.springframework.validation.annotation.Validated;
 
@@ -62,6 +64,23 @@ public class InterviewWebSocketController {
         // Sentry 전송 제외: 의도된 업무 예외는 WARN으로 기록한다(GlobalExceptionHandler와 같은 기준).
         log.warn("[Interview] WebSocket 업무 오류. errorCode={}, message={}", e.getCode().code, e.getMessage());
         return InterviewWebSocketMessageResponse.error(e.getCode(), e.getMessage());
+    }
+
+    /**
+     * 답변 제출이 AI 질문 수신 등과 같은 세션을 동시에 바꿔 낙관적 락이 충돌하면 ERROR 메시지로 알린다.
+     * 충돌은 커밋 시점에 나므로 서비스가 아닌 여기서 바꾼다. 서버에서 자동 재시도는 하지 않는다.
+     * 면접 세션이 아닌 엔티티의 0행 갱신(@Version 없이도 같은 예외가 난다)은 다시 던져 기존처럼 처리되게 한다.
+     */
+    @MessageExceptionHandler(ObjectOptimisticLockingFailureException.class)
+    @SendToUser(destinations = "/queue/interviews", broadcast = false)
+    public InterviewWebSocketMessageResponse handleOptimisticLockingFailure(ObjectOptimisticLockingFailureException e) {
+        if (!InterviewSession.class.getName().equals(e.getPersistentClassName())) {
+            throw e;
+        }
+        // Sentry 전송 제외: 다시 시도하면 되는 동시 요청 충돌이므로 WARN으로 기록한다(GlobalExceptionHandler와 같은 기준).
+        log.warn("[Interview] WebSocket 낙관적 락 충돌. entity={}", e.getPersistentClassName());
+        ErrorCode code = ErrorCode.INTERVIEW_SESSION_CONFLICT;
+        return InterviewWebSocketMessageResponse.error(code, code.defaultMessage);
     }
 
     private String publicId(Principal principal) {

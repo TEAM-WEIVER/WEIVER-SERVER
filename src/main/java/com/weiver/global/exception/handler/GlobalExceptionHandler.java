@@ -15,6 +15,7 @@ import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -39,6 +40,8 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     private static final String AUDIO_ANSWER_PATH_SUFFIX = "/answers/audio";
     // 포트폴리오 등록(POST /api/portfolios)·교체(PATCH /api/portfolios/{portfolioId}) 경로만 해당한다.
     private static final Pattern PORTFOLIO_UPLOAD_PATH = Pattern.compile("^/api/(?:portfolios(?:/[^/]+)?|job-postings/[^/]+/portfolio)/?$");
+    // 낙관적 락 충돌을 409로 바꾸는 엔티티. global이 컨텍스트 클래스를 import하지 않도록 Hibernate 엔티티 이름(FQCN)으로 비교한다.
+    private static final String INTERVIEW_SESSION_ENTITY_NAME = "com.weiver.interview.domain.InterviewSession";
 
     private final CookieProvider cookieProvider;
 
@@ -101,6 +104,27 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
                 ex.getCookieName(), request.getRequestURI());
 
         return toResponse(ErrorCode.MISSING_COOKIE, request, List.of());
+    }
+
+    /**
+     * 면접 세션의 낙관적 락 충돌은 트랜잭션 커밋 시점에 나므로 서비스 안에서 잡지 않고 여기서 409로 바꾼다.
+     * Hibernate는 @Version이 없는 엔티티도 UPDATE/DELETE 결과가 0행이면 같은 예외를 던지므로,
+     * 면접 세션이 아닌 엔티티는 기존처럼 예상하지 못한 예외(500)로 처리한다. 서버에서 자동 재시도는 하지 않는다.
+     */
+    @ExceptionHandler(ObjectOptimisticLockingFailureException.class)
+    public ResponseEntity<ErrorResponse> handleOptimisticLockingFailure(
+            ObjectOptimisticLockingFailureException ex,
+            HttpServletRequest request) {
+
+        if (!INTERVIEW_SESSION_ENTITY_NAME.equals(ex.getPersistentClassName())) {
+            return handleUnexpectedException(ex, request);
+        }
+
+        // Sentry 전송 제외: 동시 요청 충돌은 다시 시도하면 되는 상황이므로 WARN 레벨로 기록한다.
+        log.warn("[OptimisticLockConflict] entity={}, path={}",
+                ex.getPersistentClassName(), request.getRequestURI());
+
+        return toResponse(ErrorCode.INTERVIEW_SESSION_CONFLICT, request, List.of());
     }
 
     @ExceptionHandler({MethodArgumentTypeMismatchException.class, ConstraintViolationException.class})

@@ -1,5 +1,6 @@
 package com.weiver.interview.controller;
 
+import com.weiver.applicant.domain.Applicant;
 import com.weiver.global.common.UserRole;
 import com.weiver.global.security.cookie.CookieProvider;
 import com.weiver.global.security.jwt.JwtAuthenticationFilter;
@@ -11,6 +12,7 @@ import com.weiver.interview.dto.response.InterviewAnalysisSubmitResponse;
 import com.weiver.interview.dto.response.InterviewAnswerAudioResponseDTO;
 import com.weiver.interview.dto.response.InterviewSessionDetailResponseDTO;
 import com.weiver.interview.dto.response.InterviewSessionReportResponseDTO;
+import com.weiver.interview.domain.InterviewSession;
 import com.weiver.interview.service.InterviewHistoryService;
 import com.weiver.interview.service.InterviewAnswerVoiceService;
 import com.weiver.interview.service.InterviewFlowService;
@@ -22,6 +24,7 @@ import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMock
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
@@ -255,6 +258,43 @@ class InterviewControllerTest {
                         .with(customAuth("applicant-public-id")))
                 .andExpect(status().is(httpStatus))
                 .andExpect(jsonPath("$.errorCode").value(errorCode.name()));
+    }
+
+    @Test
+    @DisplayName("답변 녹음 제출이 다른 갱신과 낙관적 락으로 충돌하면 409와 INTERVIEW_SESSION_CONFLICT를 반환한다")
+    void submitAudioAnswer_OptimisticLockConflict_Returns409() throws Exception {
+        // given: 실제로는 트랜잭션 커밋 시점에 서비스 프록시 밖으로 던져진다.
+        UUID sessionId = UUID.randomUUID();
+        willThrow(new ObjectOptimisticLockingFailureException(InterviewSession.class, 1L))
+                .given(interviewAnswerVoiceService).submitAudioAnswer(any(), any(), any(), any(), any());
+
+        // when & then
+        mockMvc.perform(multipart(AUDIO_URL, sessionId)
+                        .file(audioFile())
+                        .param("question_code", "S_01_00")
+                        .param("sequence", "1")
+                        .with(customAuth("applicant-public-id")))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.errorCode").value(ErrorCode.INTERVIEW_SESSION_CONFLICT.name()))
+                .andExpect(jsonPath("$.message").value(ErrorCode.INTERVIEW_SESSION_CONFLICT.defaultMessage));
+    }
+
+    @Test
+    @DisplayName("면접 세션이 아닌 엔티티의 낙관적 락 예외는 면접 충돌 코드가 아니라 기존처럼 500 INTERNAL_SERVER_ERROR다")
+    void submitAudioAnswer_NonInterviewEntityConflict_Returns500() throws Exception {
+        // given: Hibernate는 @Version이 없어도 UPDATE/DELETE가 0행이면 같은 예외를 던진다.
+        UUID sessionId = UUID.randomUUID();
+        willThrow(new ObjectOptimisticLockingFailureException(Applicant.class, 1L))
+                .given(interviewAnswerVoiceService).submitAudioAnswer(any(), any(), any(), any(), any());
+
+        // when & then
+        mockMvc.perform(multipart(AUDIO_URL, sessionId)
+                        .file(audioFile())
+                        .param("question_code", "S_01_00")
+                        .param("sequence", "1")
+                        .with(customAuth("applicant-public-id")))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.errorCode").value(ErrorCode.INTERNAL_SERVER_ERROR.name()));
     }
 
     @Test
