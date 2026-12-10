@@ -40,4 +40,13 @@ public class ApplicantJobPosting extends BaseTimeEntity {
 
     @Column(name = "url", columnDefinition = "TEXT")
     private String url;
+
+    /** 구직자 본인이 이 공고에 남기는 메모(#246). 공고당 하나이며 비어 있으면 NULL이다. */
+    @Column(name = "note", columnDefinition = "TEXT")
+    private String note;
+
+    /** 노트를 통째로 바꾼다. 비어 있거나 공백뿐이면 NULL로 저장한다. */
+    public void updateNote(String note) {
+        this.note = (note == null || note.isBlank()) ? null : note;
+    }
 }

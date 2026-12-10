@@ -26,6 +26,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
 
+import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -59,8 +60,8 @@ class PostingInterviewControllerTest {
         UUID newer = UUID.randomUUID();
         UUID older = UUID.randomUUID();
         given(interviewHistoryService.listByPosting(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID)).willReturn(List.of(
-                new InterviewSessionSummaryResponseDTO(newer, LocalDateTime.of(2026, 12, 6, 11, 0), "QUESTION_READY"),
-                new InterviewSessionSummaryResponseDTO(older, LocalDateTime.of(2026, 12, 6, 10, 0), "REPORT_COMPLETED")));
+                new InterviewSessionSummaryResponseDTO(newer, LocalDateTime.of(2026, 12, 6, 11, 0), "QUESTION_READY", null),
+                new InterviewSessionSummaryResponseDTO(older, LocalDateTime.of(2026, 12, 6, 10, 0), "REPORT_COMPLETED", 85)));
 
         // when, then
         mockMvc.perform(get(PATH, POSTING_PUBLIC_ID).with(auth(UserRole.APPLICANT)))
@@ -70,7 +71,9 @@ class PostingInterviewControllerTest {
                 .andExpect(jsonPath("$.data[0].interview_session_id").value(newer.toString()))
                 .andExpect(jsonPath("$.data[0].started_at").value("2026-12-06T11:00:00"))
                 .andExpect(jsonPath("$.data[0].status").value("QUESTION_READY"))
-                .andExpect(jsonPath("$.data[1].interview_session_id").value(older.toString()));
+                .andExpect(jsonPath("$.data[0].overall_score").value(nullValue()))
+                .andExpect(jsonPath("$.data[1].interview_session_id").value(older.toString()))
+                .andExpect(jsonPath("$.data[1].overall_score").value(85));
     }
 
     @Test

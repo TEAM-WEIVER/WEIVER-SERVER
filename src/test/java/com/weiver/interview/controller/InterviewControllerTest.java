@@ -14,6 +14,7 @@ import com.weiver.interview.dto.response.InterviewSessionDetailResponseDTO;
 import com.weiver.interview.dto.response.InterviewSessionReportResponseDTO;
 import com.weiver.interview.domain.InterviewSession;
 import com.weiver.interview.service.InterviewHistoryService;
+import com.weiver.interview.service.InterviewReportService;
 import com.weiver.interview.service.InterviewAnswerVoiceService;
 import com.weiver.interview.service.InterviewFlowService;
 import org.junit.jupiter.api.AfterEach;
@@ -64,6 +65,8 @@ class InterviewControllerTest {
     private InterviewAnswerVoiceService interviewAnswerVoiceService;
     @MockitoBean
     private InterviewHistoryService interviewHistoryService;
+    @MockitoBean
+    private InterviewReportService interviewReportService;
 
     @MockitoBean
     private JwtTokenProvider jwtTokenProvider;

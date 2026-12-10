@@ -35,6 +35,7 @@ public class PostingInterviewController {
     @Operation(
             summary = "공고별 면접 세션 목록",
             description = "내 지원 공고로 시작한 면접 세션을 최근 시작순으로 돌려준다. 세션이 없으면 빈 배열이다.\n\n"
+                    + "- `overall_score`: 그 세션 리포트의 기술핏 총점. 5점 척도를 0~100 정수로 환산한 값. 리포트가 없거나 0~100을 벗어나면 null\n"
                     + "- 401 `UNAUTHORIZED` / 403 `FORBIDDEN`(구직자 아님) / 404 `JOB_POSTING_NOT_FOUND`(없거나 타인 공고)"
     )
     @GetMapping("/{postingPublicId:" + PUBLIC_ID_PATTERN + "}/interviews")

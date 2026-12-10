@@ -71,6 +71,31 @@ class InterviewHistoryServiceTest {
     }
 
     @Test
+    @DisplayName("#246: 리포트가 있는 세션에는 5점 척도 overall_score를 0~100으로 환산해 붙이고, 리포트가 없으면 null이다")
+    void listByPosting_AttachesOverallScore() {
+        // given
+        Applicant applicant = applicant();
+        ApplicantJobPosting posting = posting(applicant);
+        InterviewSession withReport = session(applicant, posting, InterviewSessionStatus.REPORT_COMPLETED, STARTED_AT.plusHours(1));
+        InterviewSession withoutReport = session(applicant, posting, InterviewSessionStatus.FINISHED, STARTED_AT);
+        given(applicantJobPostingService.requireOwnedPosting(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID)).willReturn(posting);
+        given(interviewSessionRepository.findAllByJobPostingOrderByCreateTimeDescInterviewIdDesc(posting))
+                .willReturn(List.of(withReport, withoutReport));
+        given(detailAnalysisReportRepository.findAllByInterviewSession_JobPosting(posting))
+                .willReturn(List.of(DetailAnalysisReport.builder()
+                        .applicant(applicant).interviewSession(withReport)
+                        .skillAnalysis(Map.of("overall_score", 4.15)).build()));
+
+        // when
+        List<InterviewSessionSummaryResponseDTO> result =
+                interviewHistoryService.listByPosting(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID);
+
+        // then
+        assertThat(result).extracting(InterviewSessionSummaryResponseDTO::overallScore)
+                .containsExactly(83, null);
+    }
+
+    @Test
     @DisplayName("V2: 공고에 세션이 없으면 빈 목록이다")
     void listByPosting_ReturnsEmptyList() {
         // given

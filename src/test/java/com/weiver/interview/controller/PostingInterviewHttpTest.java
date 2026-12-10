@@ -26,6 +26,7 @@ import com.weiver.interview.repository.InterviewSessionRepository;
 import com.weiver.interview.service.InterviewAnswerVoiceService;
 import com.weiver.interview.service.InterviewFlowService;
 import com.weiver.interview.service.InterviewHistoryService;
+import com.weiver.interview.service.InterviewReportService;
 import com.weiver.interview.type.InterviewSessionStatus;
 import com.weiver.jobposting.controller.ApplicantJobPostingController;
 import com.weiver.jobposting.domain.ApplicantJobPosting;
@@ -116,6 +117,7 @@ class PostingInterviewHttpTest {
     @MockitoBean private TokenVersionRepository tokenVersions;
     @MockitoBean private InterviewFlowService interviewFlowService;
     @MockitoBean private InterviewAnswerVoiceService interviewAnswerVoiceService;
+    @MockitoBean private InterviewReportService interviewReportService;
 
     @Test
     @DisplayName("V6: 공고 A·B 목록 격리와 정렬, 세션 상세의 리포트·공고 ID, 타인 404를 실제 HTTP로 확인한다")
