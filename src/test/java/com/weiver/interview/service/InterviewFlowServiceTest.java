@@ -737,8 +737,9 @@ class InterviewFlowServiceTest {
         UUID sessionId = UUID.randomUUID();
         InterviewSession session = session(sessionId, applicant, InterviewSessionStatus.REPORT_REQUESTED, List.of());
         Map<String, Object> evaluation = new LinkedHashMap<>();
-        evaluation.put("criteria_summary", Map.of("logic", Map.of("average_score", 4.5)));
-        evaluation.put("overall_score", 0.82);
+        evaluation.put("evaluation_version", "2026-11-12.1-evidence-boundaries-luna");
+        evaluation.put("criteria_summary", Map.of("logic", Map.of("score", 4, "evidence_ids", List.of("ev_0001"))));
+        evaluation.put("overall_score", null);
 
         given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
         given(applicantRepository.findById(1L)).willReturn(Optional.of(applicant));
@@ -759,7 +760,8 @@ class InterviewFlowServiceTest {
         assertThat(saved.getApplicant()).isEqualTo(applicant);
         assertThat(saved.getInterviewSession()).isEqualTo(session);
         assertThat(saved.getSkillAnalysis())
-                .containsEntry("overall_score", 0.82)
+                .containsEntry("evaluation_version", "2026-11-12.1-evidence-boundaries-luna")
+                .containsEntry("overall_score", null)
                 .containsKey("criteria_summary");
 
         assertThat(saved.getCultureAnalysis()).containsEntry("extracted_culturefit", EXTRACTED_CULTUREFIT);
@@ -767,12 +769,12 @@ class InterviewFlowServiceTest {
                 .containsEntry("x_axis", 0.1234)
                 .containsEntry("y_axis", -0.0567);
 
-        // 파생 4축 점수는 축에 속한 가치 원점수의 평균이다(쾌락은 자율·혁신에 포함).
+        // 파생 4축 점수는 축에 속한 가치 원점수의 평균이다(쾌락은 성과·영향에 포함, AI와 같음).
         Map<String, Object> axisScores = asMap(saved.getCultureAnalysis().get("culture_axis_scores"));
         assertThat(((Number) axisScores.get("openness_to_change")).doubleValue())
-                .isCloseTo((0.72 + 0.55 + 0.31) / 3, within(1e-9));
+                .isCloseTo((0.72 + 0.55) / 2, within(1e-9));
         assertThat(((Number) axisScores.get("self_enhancement")).doubleValue())
-                .isCloseTo((0.84 + 0.22) / 2, within(1e-9));
+                .isCloseTo((0.84 + 0.22 + 0.31) / 3, within(1e-9));
         assertThat(((Number) axisScores.get("conservation")).doubleValue())
                 .isCloseTo((0.61 + 0.48 + 0.35) / 3, within(1e-9));
         assertThat(((Number) axisScores.get("self_transcendence")).doubleValue())
@@ -805,7 +807,8 @@ class InterviewFlowServiceTest {
                 .culturefitStyles(CulturefitStyle.STEADY_SUPPORTER)
                 .culturefitTag(List.of("주도성"))
                 .build();
-        Map<String, Object> evaluation = Map.of("criteria_summary", Map.of(), "overall_score", 0.91);
+        Map<String, Object> evaluation = Map.of(
+                "evaluation_version", "updated-version", "criteria_summary", Map.of("logic", Map.of("score", 5)));
 
         given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
         given(applicantRepository.findById(1L)).willReturn(Optional.of(applicant));
@@ -820,7 +823,7 @@ class InterviewFlowServiceTest {
         ));
 
         verify(detailAnalysisReportRepository, never()).save(any());
-        assertThat(existing.getSkillAnalysis()).containsEntry("overall_score", 0.91);
+        assertThat(existing.getSkillAnalysis()).containsEntry("evaluation_version", "updated-version");
         assertThat(existing.getCultureAnalysis()).containsKeys("extracted_culturefit", "culture_axis", "culture_axis_scores");
 
         // skill_tags · user_provided_tags는 기술 리포트에 반영한다(job/role은 유지).
@@ -856,10 +859,10 @@ class InterviewFlowServiceTest {
         ArgumentCaptor<DetailAnalysisReport> reportCaptor = ArgumentCaptor.forClass(DetailAnalysisReport.class);
         verify(detailAnalysisReportRepository).save(reportCaptor.capture());
 
-        // 정규화(평균 차감) 후 x = 자율·혁신 - 안정·질서, y = 성과·영향 - 관계·공동체
+        // 정규화(평균 차감) 후 x = 자율·혁신 - 안정·질서, y = 성과·영향 - 관계·공동체 (쾌락은 성과·영향, AI와 같음)
         double mean = EXTRACTED_CULTUREFIT.values().stream().mapToDouble(Double::doubleValue).sum() / 10;
-        double openness = (0.72 + 0.55 + 0.31) / 3 - mean;
-        double enhancement = (0.84 + 0.22) / 2 - mean;
+        double openness = (0.72 + 0.55) / 2 - mean;
+        double enhancement = (0.84 + 0.22 + 0.31) / 3 - mean;
         double conservation = (0.61 + 0.48 + 0.35) / 3 - mean;
         double transcendence = (0.76 + 0.69) / 2 - mean;
 
@@ -1046,7 +1049,7 @@ class InterviewFlowServiceTest {
 
         // when
         interviewFlowService.handleReportCompleted(reportCompleted(
-                sessionId, Map.of("overall_score", 0.8), new CultureAxisData(0.1, 0.1)));
+                sessionId, Map.of("criteria_summary", Map.of()), new CultureAxisData(0.1, 0.1)));
 
         // then
         assertThat(roundtripCount("interview_report", "completed")).isEqualTo(1);
@@ -1074,7 +1077,7 @@ class InterviewFlowServiceTest {
 
         // when
         interviewFlowService.handleReportCompleted(reportCompleted(
-                sessionId, Map.of("overall_score", 0.8), new CultureAxisData(0.1, 0.1)));
+                sessionId, Map.of("criteria_summary", Map.of()), new CultureAxisData(0.1, 0.1)));
 
         // then
         assertThat(meterRegistry.find("weiver.ai.roundtrip").timers()).isEmpty();

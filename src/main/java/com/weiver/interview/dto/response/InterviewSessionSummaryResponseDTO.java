@@ -21,7 +21,7 @@ public record InterviewSessionSummaryResponseDTO(
         @JsonProperty("status")
         String status,
 
-        @Schema(description = "이 세션 리포트의 기술핏 총점. 5점 척도 overall_score를 0~100 정수로 환산한 값. 리포트가 없거나 환산 결과가 0~100을 벗어나면 null",
+        @Schema(description = "이 세션 리포트의 기술핏 총점(0~100 척도, 실제 20~100). 리포트 상세의 skill_fit.overall_score와 같은 값. 리포트가 없거나 점수가 있는 기준이 없으면 null",
                 nullable = true, example = "85")
         @JsonProperty("overall_score")
         Integer overallScore

@@ -27,6 +27,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.LocalDateTime;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -93,21 +94,27 @@ class InterviewReportServiceTest {
     }
 
     @Test
-    @DisplayName("상세는 역량 6개를 고정 순서의 퍼센트로, 4축과 하위 가치를 CultureAxis 순서의 퍼센트로 돌려준다")
+    @DisplayName("상세는 역량 6개를 고정 순서의 퍼센트와 근거 질문 코드로, 기술 정확성을 등급과 이유로, "
+            + "4축은 저장된 culture_axis_scores 대신 10개 가치로 다시 계산한 퍼센트로 돌려준다")
     void getReport_BuildsProcessedReport() {
-        // given
+        // given: AI 평가 형식(criteria_summary 7개 기준의 score·rationale·evidence_ids, evidence[]). overall_score는 null이다
         Applicant applicant = applicant();
         ApplicantJobPosting posting = posting(applicant, 10L, "posting-a", "회사 A");
         InterviewSession session = session(applicant, posting, STARTED_AT);
-        Map<String, Object> skill = Map.of(
-                "overall_score", 4.4,
-                "criteria_summary", Map.of(
-                        "adaptability", Map.of("average_score", 2.7),
-                        "collaboration", Map.of("average_score", 3.2),
-                        "logic", Map.of("average_score", 4.8),
-                        "problem_solving", Map.of("average_score", 3.7),
-                        "consistency", Map.of("average_score", 4.05),
-                        "learning", Map.of("average_score", 4.6)));
+        Map<String, Object> skill = new HashMap<>();
+        skill.put("overall_score", null);
+        skill.put("criteria_summary", Map.of(
+                "adaptability", Map.of("score", 3, "evidence_ids", List.of("ev_0002")),
+                "collaboration", Map.of("score", 3, "evidence_ids", List.of()),
+                "logic", Map.of("score", 5, "evidence_ids", List.of("ev_0001")),
+                "problem_solving", Map.of("score", 4, "evidence_ids", List.of("ev_0001", "ev_0002")),
+                "consistency", Map.of("score", 4, "evidence_ids", List.of()),
+                "learning", Map.of("score", 5, "evidence_ids", List.of("ev_0002")),
+                "technical_accuracy", Map.of("score", 4, "rationale", "REST API의 개념을 정확하게 설명했습니다.",
+                        "evidence_ids", List.of("ev_0001"))));
+        skill.put("evidence", List.of(
+                Map.of("id", "ev_0001", "question_code", "S_01_00", "status", "active", "origin", "turn_observation"),
+                Map.of("id", "ev_0002", "question_code", "S_02_00", "status", "active", "origin", "turn_observation")));
         Map<String, Object> culture = Map.of(
                 "extracted_culturefit", Map.of(
                         "자기방향", 0.88, "자극", 0.84, "쾌락", 0.80,
@@ -115,6 +122,7 @@ class InterviewReportServiceTest {
                         "안전", 0.41, "순응", 0.36, "전통", 0.37,
                         "호의", 0.64, "보편주의", 0.58),
                 "culture_axis", Map.of("x_axis", 0.46, "y_axis", 0.15),
+                // 축 매핑을 AI와 맞추기 전(쾌락이 자율·혁신)에 저장된 값이다. 화면 값은 이 값을 쓰지 않고 다시 계산한다
                 "culture_axis_scores", Map.of(
                         "openness_to_change", 0.84, "self_enhancement", 0.76,
                         "conservation", 0.38, "self_transcendence", 0.61));
@@ -134,37 +142,47 @@ class InterviewReportServiceTest {
         assertThat(result.interviewSessionId()).isEqualTo(session.getInterviewSessionId());
         assertThat(result.postingPublicId()).isEqualTo("posting-a");
         assertThat(result.startedAt()).isEqualTo(STARTED_AT);
-        assertThat(result.skillFit().overallScore()).isEqualTo(88);
+        // 7개 점수 5, 4, 4, 5, 3, 3, 4 → 평균 28/7 = 4.0 → 80
+        assertThat(result.skillFit().overallScore()).isEqualTo(80);
         assertThat(result.skillFit().skillTags()).containsExactly("Jira", "Figma");
         assertThat(result.skillFit().competencies())
                 .extracting(InterviewReportDetailResponseDTO.Competency::key,
                         InterviewReportDetailResponseDTO.Competency::name,
-                        InterviewReportDetailResponseDTO.Competency::percentage)
+                        InterviewReportDetailResponseDTO.Competency::percentage,
+                        InterviewReportDetailResponseDTO.Competency::evidenceQuestionCodes)
                 .containsExactly(
-                        tuple("learning", "성장가능성", 92),
-                        tuple("consistency", "일관성", 81),
-                        tuple("problem_solving", "문제해결력", 74),
-                        tuple("logic", "논리성", 96),
-                        tuple("collaboration", "협업 및 팀워크", 64),
-                        tuple("adaptability", "대처능력", 54));
+                        tuple("learning", "성장가능성", 100, List.of("S_02_00")),
+                        tuple("consistency", "일관성", 80, List.of()),
+                        tuple("problem_solving", "문제해결력", 80, List.of("S_01_00", "S_02_00")),
+                        tuple("logic", "논리성", 100, List.of("S_01_00")),
+                        tuple("collaboration", "협업 및 팀워크", 60, List.of()),
+                        tuple("adaptability", "대처능력", 60, List.of("S_02_00")));
+        assertThat(result.skillFit().technicalAccuracy().level()).isEqualTo(4);
+        assertThat(result.skillFit().technicalAccuracy().description()).isEqualTo("REST API의 개념을 정확하게 설명했습니다.");
         assertThat(result.cultureFit().culturefitStyle()).isEqualTo("공격적 혁신가");
+        // 축 점수는 10개 가치로 다시 계산한다(쾌락은 성과·영향, AI와 같음):
+        // 자율·혁신 (0.88+0.84)/2=0.86, 성과·영향 (0.72+0.80+0.80)/3=0.773, 안정·질서 0.38, 관계·공동체 0.61
         assertThat(result.cultureFit().axes())
                 .extracting(InterviewReportDetailResponseDTO.AxisDetail::key,
                         InterviewReportDetailResponseDTO.AxisDetail::name,
                         InterviewReportDetailResponseDTO.AxisDetail::percentage)
                 .containsExactly(
-                        tuple("openness_to_change", "자율·혁신", 84),
-                        tuple("self_enhancement", "성과·영향", 76),
+                        tuple("openness_to_change", "자율·혁신", 86),
+                        tuple("self_enhancement", "성과·영향", 77),
                         tuple("conservation", "안정·질서", 38),
                         tuple("self_transcendence", "관계·공동체", 61));
         assertThat(result.cultureFit().axes().get(0).subTraits())
                 .extracting(InterviewReportDetailResponseDTO.SubTrait::name,
                         InterviewReportDetailResponseDTO.SubTrait::percentage)
-                .containsExactly(tuple("자기방향", 88), tuple("자극", 84), tuple("쾌락", 80));
+                .containsExactly(tuple("자기방향", 88), tuple("자극", 84));
+        assertThat(result.cultureFit().axes().get(1).subTraits())
+                .extracting(InterviewReportDetailResponseDTO.SubTrait::name,
+                        InterviewReportDetailResponseDTO.SubTrait::percentage)
+                .containsExactly(tuple("성취", 72), tuple("권력", 80), tuple("쾌락", 80));
         assertThat(result.cultureFit().topTwoAxes())
                 .extracting(InterviewReportDetailResponseDTO.AxisScore::name,
                         InterviewReportDetailResponseDTO.AxisScore::percentage)
-                .containsExactly(tuple("자율·혁신", 84), tuple("성과·영향", 76));
+                .containsExactly(tuple("자율·혁신", 86), tuple("성과·영향", 77));
     }
 
     @Test
@@ -188,6 +206,8 @@ class InterviewReportServiceTest {
         assertThat(result.postingPublicId()).isNull();
         assertThat(result.skillFit().overallScore()).isNull();
         assertThat(result.skillFit().competencies()).isEmpty();
+        assertThat(result.skillFit().technicalAccuracy().level()).isNull();
+        assertThat(result.skillFit().technicalAccuracy().description()).isNull();
         assertThat(result.skillFit().skillTags()).isEmpty();
         assertThat(result.cultureFit().culturefitStyle()).isNull();
         assertThat(result.cultureFit().axes()).isEmpty();
@@ -197,14 +217,11 @@ class InterviewReportServiceTest {
     @Test
     @DisplayName("AI가 보내지 않은 하위 가치는 0%로 채우지 않고 뺀다. 실제 0점은 남긴다")
     void getReport_OmitsMissingSubTraits() {
-        // given: 자율·혁신 축에서 "쾌락"이 빠지고 "자극"은 실제 0점이다
+        // given: 성과·영향 축에서 "권력"·"쾌락"이 빠지고, 자율·혁신의 "자극"은 실제 0점이다
         Applicant applicant = applicant();
         InterviewSession session = session(applicant, null, STARTED_AT);
         Map<String, Object> culture = Map.of(
-                "extracted_culturefit", Map.of("자기방향", 0.88, "자극", 0.0, "성취", 0.72),
-                "culture_axis_scores", Map.of(
-                        "openness_to_change", 0.44, "self_enhancement", 0.72,
-                        "conservation", 0.0, "self_transcendence", 0.0));
+                "extracted_culturefit", Map.of("자기방향", 0.88, "자극", 0.0, "성취", 0.72));
         given(interviewSessionRepository.findByInterviewSessionIdAndApplicant_PublicId(
                 session.getInterviewSessionId(), APPLICANT_PUBLIC_ID)).willReturn(Optional.of(session));
         given(detailAnalysisReportRepository.findByInterviewSession_InterviewSessionId(session.getInterviewSessionId()))
@@ -235,10 +252,11 @@ class InterviewReportServiceTest {
         Applicant applicant = applicant();
         InterviewSession session = session(applicant, null, STARTED_AT);
         Map<String, Object> culture = Map.of(
-                "extracted_culturefit", Map.of("자기방향", 0.8),
-                "culture_axis_scores", Map.of(
-                        "openness_to_change", 0.836, "self_enhancement", 0.844,
-                        "conservation", 0.2, "self_transcendence", 0.5));
+                "extracted_culturefit", Map.of(
+                        "자기방향", 0.836, "자극", 0.836,
+                        "성취", 0.844, "권력", 0.844, "쾌락", 0.844,
+                        "안전", 0.2, "순응", 0.2, "전통", 0.2,
+                        "호의", 0.5, "보편주의", 0.5));
         given(interviewSessionRepository.findByInterviewSessionIdAndApplicant_PublicId(
                 session.getInterviewSessionId(), APPLICANT_PUBLIC_ID)).willReturn(Optional.of(session));
         given(detailAnalysisReportRepository.findByInterviewSession_InterviewSessionId(session.getInterviewSessionId()))
@@ -258,15 +276,53 @@ class InterviewReportServiceTest {
     }
 
     @Test
-    @DisplayName("overall_score 환산 결과가 0~100을 벗어나면 null이다")
-    void getReport_NullOverallScoreWhenOutOfRange() {
-        // given: 0~100 척도로 온 값
+    @DisplayName("근거 부족으로 점수가 없는 역량은 빠지고, 기술 정확성은 등급 없이 이유만 남는다")
+    void getReport_OmitsUnscoredCriteria() {
+        // given: 논리성만 점수가 있고, 기술 정확성과 성장가능성은 not_observed다
         Applicant applicant = applicant();
         InterviewSession session = session(applicant, null, STARTED_AT);
+        Map<String, Object> technicalAccuracy = new HashMap<>();
+        technicalAccuracy.put("score", null);
+        technicalAccuracy.put("assessment_status", "not_observed");
+        technicalAccuracy.put("rationale", "기술 개념을 직접 묻지 않아 측정하지 못했습니다.");
+        Map<String, Object> learning = new HashMap<>();
+        learning.put("score", null);
+        learning.put("assessment_status", "not_observed");
+        Map<String, Object> skill = Map.of("criteria_summary", Map.of(
+                "logic", Map.of("score", 4), "learning", learning, "technical_accuracy", technicalAccuracy));
         given(interviewSessionRepository.findByInterviewSessionIdAndApplicant_PublicId(
                 session.getInterviewSessionId(), APPLICANT_PUBLIC_ID)).willReturn(Optional.of(session));
         given(detailAnalysisReportRepository.findByInterviewSession_InterviewSessionId(session.getInterviewSessionId()))
-                .willReturn(Optional.of(report(applicant, session, Map.of("overall_score", 81), null)));
+                .willReturn(Optional.of(report(applicant, session, skill, null)));
+        given(technicalSkillReportRepository.findByApplicant_PublicId(APPLICANT_PUBLIC_ID))
+                .willReturn(Optional.empty());
+
+        // when
+        InterviewReportDetailResponseDTO result =
+                interviewReportService.getReport(APPLICANT_PUBLIC_ID, session.getInterviewSessionId());
+
+        // then
+        assertThat(result.skillFit().overallScore()).isEqualTo(80);
+        assertThat(result.skillFit().competencies())
+                .extracting(InterviewReportDetailResponseDTO.Competency::key)
+                .containsExactly("logic");
+        assertThat(result.skillFit().technicalAccuracy().level()).isNull();
+        assertThat(result.skillFit().technicalAccuracy().description()).isEqualTo("기술 개념을 직접 묻지 않아 측정하지 못했습니다.");
+    }
+
+    @Test
+    @DisplayName("구형 평가 형식(average_score, 숫자 overall_score)으로 저장된 리포트는 점수 없음으로 내보낸다")
+    void getReport_IgnoresLegacyEvaluationFormat() {
+        // given: AI 새 평가 형식 이전에 저장된 리포트
+        Applicant applicant = applicant();
+        InterviewSession session = session(applicant, null, STARTED_AT);
+        Map<String, Object> legacySkill = Map.of(
+                "overall_score", 0.82,
+                "criteria_summary", Map.of("logic", Map.of("average_score", 4.5)));
+        given(interviewSessionRepository.findByInterviewSessionIdAndApplicant_PublicId(
+                session.getInterviewSessionId(), APPLICANT_PUBLIC_ID)).willReturn(Optional.of(session));
+        given(detailAnalysisReportRepository.findByInterviewSession_InterviewSessionId(session.getInterviewSessionId()))
+                .willReturn(Optional.of(report(applicant, session, legacySkill, null)));
         given(technicalSkillReportRepository.findByApplicant_PublicId(APPLICANT_PUBLIC_ID))
                 .willReturn(Optional.empty());
 
@@ -276,6 +332,8 @@ class InterviewReportServiceTest {
 
         // then
         assertThat(result.skillFit().overallScore()).isNull();
+        assertThat(result.skillFit().competencies()).isEmpty();
+        assertThat(result.skillFit().technicalAccuracy().level()).isNull();
     }
 
     @Test

@@ -32,6 +32,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.UUID;
 
+import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -93,7 +94,9 @@ class InterviewReportControllerTest {
                         sessionId, POSTING_PUBLIC_ID, LocalDateTime.of(2026, 12, 6, 10, 0),
                         new InterviewReportDetailResponseDTO.SkillFit(
                                 88,
-                                List.of(new InterviewReportDetailResponseDTO.Competency("learning", "성장가능성", 92)),
+                                List.of(new InterviewReportDetailResponseDTO.Competency(
+                                        "learning", "성장가능성", 80, List.of("S_01_00"))),
+                                new InterviewReportDetailResponseDTO.TechnicalAccuracy(4, "개념을 정확하게 설명했습니다."),
                                 List.of("Jira")),
                         new InterviewReportDetailResponseDTO.CultureFit(
                                 "공격적 혁신가",
@@ -110,13 +113,42 @@ class InterviewReportControllerTest {
                 .andExpect(jsonPath("$.data.skill_fit.overall_score").value(88))
                 .andExpect(jsonPath("$.data.skill_fit.competencies[0].key").value("learning"))
                 .andExpect(jsonPath("$.data.skill_fit.competencies[0].name").value("성장가능성"))
-                .andExpect(jsonPath("$.data.skill_fit.competencies[0].percentage").value(92))
+                .andExpect(jsonPath("$.data.skill_fit.competencies[0].percentage").value(80))
+                .andExpect(jsonPath("$.data.skill_fit.competencies[0].evidence_question_codes[0]").value("S_01_00"))
+                .andExpect(jsonPath("$.data.skill_fit.technical_accuracy.level").value(4))
+                .andExpect(jsonPath("$.data.skill_fit.technical_accuracy.description").value("개념을 정확하게 설명했습니다."))
                 .andExpect(jsonPath("$.data.skill_fit.skill_tags[0]").value("Jira"))
                 .andExpect(jsonPath("$.data.culture_fit.culturefit_style").value("공격적 혁신가"))
                 .andExpect(jsonPath("$.data.culture_fit.top_two_axes[0].name").value("자율·혁신"))
                 .andExpect(jsonPath("$.data.culture_fit.axes[0].percentage").value(84))
                 .andExpect(jsonPath("$.data.culture_fit.axes[0].sub_traits[0].name").value("자기방향"))
                 .andExpect(jsonPath("$.data.culture_fit.axes[0].sub_traits[0].percentage").value(88));
+    }
+
+    @Test
+    @DisplayName("리포트 상세: 값이 없는 총점·기술 정확성 등급은 null로, 근거 질문 코드가 없으면 빈 배열로 내보낸다")
+    void getInterviewReport_SerializesNullsAndEmptyArrays() throws Exception {
+        // given
+        UUID sessionId = UUID.randomUUID();
+        given(interviewReportService.getReport(APPLICANT_PUBLIC_ID, sessionId)).willReturn(
+                new InterviewReportDetailResponseDTO(
+                        sessionId, null, LocalDateTime.of(2026, 12, 6, 10, 0),
+                        new InterviewReportDetailResponseDTO.SkillFit(
+                                null,
+                                List.of(new InterviewReportDetailResponseDTO.Competency(
+                                        "logic", "논리성", 60, List.of())),
+                                new InterviewReportDetailResponseDTO.TechnicalAccuracy(null, "측정하지 못했습니다."),
+                                List.of()),
+                        new InterviewReportDetailResponseDTO.CultureFit(null, List.of(), List.of())));
+
+        // when, then
+        mockMvc.perform(get(REPORT_PATH, sessionId).with(auth(UserRole.APPLICANT)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.skill_fit.overall_score").value(nullValue()))
+                .andExpect(jsonPath("$.data.skill_fit.competencies[0].evidence_question_codes").isArray())
+                .andExpect(jsonPath("$.data.skill_fit.competencies[0].evidence_question_codes").isEmpty())
+                .andExpect(jsonPath("$.data.skill_fit.technical_accuracy.level").value(nullValue()))
+                .andExpect(jsonPath("$.data.skill_fit.technical_accuracy.description").value("측정하지 못했습니다."));
     }
 
     @Test

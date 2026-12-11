@@ -295,7 +295,7 @@ public class InterviewFlowService {
      *
      * <p>저장 대상은 세 군데다.
      * <ul>
-     *   <li>{@code DetailAnalysisReport.skillAnalysis} — {@code evaluation}(criteria_summary, overall_score)</li>
+     *   <li>{@code DetailAnalysisReport.skillAnalysis} — {@code evaluation} 원문(criteria_summary, evidence 등. overall_score는 항상 null)</li>
      *   <li>{@code DetailAnalysisReport.cultureAnalysis} — {@code extracted_culturefit}, AI가 보낸
      *       {@code culture_axis}(x/y 좌표), 서버가 파생한 {@code culture_axis_scores}(4축 원점수 평균)</li>
      *   <li>{@code TechnicalSkillReport} 스킬 태그 · {@code CultureReport} 컬처핏 스타일</li>

@@ -138,7 +138,7 @@ class PostingInterviewHttpTest {
         InterviewSession b = session(owner, entityB, InterviewSessionStatus.FINISHED, LocalDateTime.of(2026, 12, 3, 9, 0));
         InterviewSession legacy = session(owner, null, InterviewSessionStatus.REPORT_COMPLETED, LocalDateTime.of(2026, 6, 1, 9, 0));
         reports.save(DetailAnalysisReport.builder().applicant(owner).interviewSession(aOld)
-                .skillAnalysis(Map.of("overall_score", 77))
+                .skillAnalysis(Map.of("criteria_summary", Map.of("logic", Map.of("score", 4))))
                 .cultureAnalysis(Map.of("culture_axis", Map.of("x_axis", 0.1, "y_axis", 0.2)))
                 .build());
 
@@ -149,6 +149,9 @@ class PostingInterviewHttpTest {
         assertThat(listA.get(0).path("status").asText()).isEqualTo("QUESTION_READY");
         assertThat(listA.get(0).path("started_at").asText()).isEqualTo("2026-12-02T09:00:00");
         assertThat(listA.get(1).path("interview_session_id").asText()).isEqualTo(aOld.getInterviewSessionId().toString());
+        // 총점: 리포트 없는 세션은 null, 리포트 있는 세션은 기준 점수 평균(4) × 20
+        assertThat(listA.get(0).path("overall_score").isNull()).isTrue();
+        assertThat(listA.get(1).path("overall_score").asInt()).isEqualTo(80);
         JsonNode listB = ok(exchange(ownerHeaders, POSTINGS + "/" + postingB + "/interviews"));
         assertThat(listB).hasSize(1);
         assertThat(listB.get(0).path("interview_session_id").asText()).isEqualTo(b.getInterviewSessionId().toString());
@@ -158,7 +161,7 @@ class PostingInterviewHttpTest {
         JsonNode detailOld = ok(exchange(ownerHeaders, "/api/interviews/" + aOld.getInterviewSessionId()));
         assertThat(detailOld.path("posting_public_id").asText()).isEqualTo(postingA);
         assertThat(detailOld.path("status").asText()).isEqualTo("REPORT_COMPLETED");
-        assertThat(detailOld.at("/report/skill_analysis/overall_score").asInt()).isEqualTo(77);
+        assertThat(detailOld.at("/report/skill_analysis/criteria_summary/logic/score").asInt()).isEqualTo(4);
         assertThat(detailOld.at("/report/culture_analysis/culture_axis/y_axis").asDouble()).isEqualTo(0.2);
         assertThat(detailOld.has("transcript")).isFalse();
         JsonNode detailB = ok(exchange(ownerHeaders, "/api/interviews/" + b.getInterviewSessionId()));

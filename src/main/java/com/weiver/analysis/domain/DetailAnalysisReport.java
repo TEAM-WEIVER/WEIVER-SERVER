@@ -9,7 +9,10 @@ import lombok.*;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
@@ -25,7 +28,8 @@ public class DetailAnalysisReport extends BaseTimeEntity {
     private Long reportId;
 
     /**
-     * /worker/evaluate_interview response 저장
+     * INTERVIEW_REPORT_COMPLETED 이벤트의 {@code evaluation} 원문(AI EvidenceReport) 저장.
+     * {@code criteria_summary}(7개 기준 평가)와 {@code evidence[]}가 들어 있고 {@code overall_score}는 항상 null이다.
      * */
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "skill_analysis", columnDefinition = "jsonb")
@@ -49,18 +53,89 @@ public class DetailAnalysisReport extends BaseTimeEntity {
     private InterviewSession interviewSession;
 
     /**
-     * 기술핏 총점({@code skill_analysis.overall_score}, 5점 척도)을 0~100 정수로 환산한 값.
-     * 역량별 점수와 같은 환산식이다(#246).
+     * 기술핏 총점(0~100 척도 정수, 실제 범위 20~100). AI의 {@code overall_score}는 항상 null이라 서버가 계산한다(#246).
      *
-     * <p>값이 없거나 숫자가 아니거나, 환산 결과가 0~100을 벗어나면 null이다.
-     * AI가 다른 척도로 보냈을 때 엉뚱한 점수를 화면에 내보내지 않기 위해서다.
+     * <p>역량 6개와 기술 정확성, 모두 7개 기준({@link SkillCompetency#ASSESSMENT_CRITERIA_KEYS}) 중 점수가 있는 기준의
+     * 평균을 환산한다. 점수가 있는 기준이 하나도 없으면 null이다.
      */
     public Integer getOverallScorePercentage() {
-        if (skillAnalysis == null || !(skillAnalysis.get("overall_score") instanceof Number score)) {
+        double sum = 0;
+        int count = 0;
+        for (String criterion : SkillCompetency.ASSESSMENT_CRITERIA_KEYS) {
+            Integer score = getCriterionScore(criterion);
+            if (score != null) {
+                sum += score;
+                count++;
+            }
+        }
+        return count == 0 ? null : SkillCompetency.toPercentage(sum / count);
+    }
+
+    /**
+     * 기준별 점수({@code criteria_summary.<키>.score}, 1~5 정수).
+     *
+     * <p>AI는 근거가 부족한 기준({@code assessment_status}가 {@code scored}가 아님)에 점수를 주지 않는다.
+     * 값이 없거나, 정수가 아니거나(소수 포함), 1~5를 벗어나면 null이다. AI는 정수만 보낸다.
+     */
+    public Integer getCriterionScore(String criterionKey) {
+        Map<String, Object> criterion = criterion(criterionKey);
+        if (criterion == null || !(criterion.get("score") instanceof Number score)) {
             return null;
         }
-        int percentage = SkillCompetency.toPercentage(score.doubleValue());
-        return percentage >= 0 && percentage <= 100 ? percentage : null;
+        double value = score.doubleValue();
+        boolean integral = value == Math.rint(value);
+        return integral && value >= SkillCompetency.MIN_SCORE && value <= SkillCompetency.MAX_SCORE
+                ? (int) value : null;
+    }
+
+    /** 기준별 평가 이유({@code criteria_summary.<키>.rationale}). 없거나 비어 있으면 null이다. */
+    public String getCriterionRationale(String criterionKey) {
+        Map<String, Object> criterion = criterion(criterionKey);
+        if (criterion == null || !(criterion.get("rationale") instanceof String rationale) || rationale.isBlank()) {
+            return null;
+        }
+        return rationale;
+    }
+
+    /**
+     * 기준의 근거가 된 질문 코드 목록.
+     *
+     * <p>{@code criteria_summary.<키>.evidence_ids}가 가리키는 {@code evidence[]} 항목의 {@code question_code}를
+     * {@code evidence[]} 순서대로 모은다. 이 순서는 질문 순서와 다를 수 있다(비교 앵커는 뒤 턴을 평가할 때 추가된다).
+     * 중복은 한 번만 넣고, 질문 코드가 없는 근거(계획에 없던 질문)는 뺀다.
+     *
+     * <p>AI가 {@code evidence_ids}에 active 상태의 같은 기준 근거만 남기므로 {@code status}는 다시 거르지 않는다.
+     * 비교 앵커({@code origin=comparison_anchor}, 일관성 평가 등에서 비교 대상이 된 이전 답변)도 그 기준의 근거로
+     * 남아 있으면 포함한다. 점수가 있어도 근거가 모두 계획에 없던 질문이면 빈 목록이다.
+     */
+    public List<String> getEvidenceQuestionCodes(String criterionKey) {
+        Map<String, Object> criterion = criterion(criterionKey);
+        if (criterion == null || !(criterion.get("evidence_ids") instanceof List<?> evidenceIds)
+                || !(skillAnalysis.get("evidence") instanceof List<?> evidence)) {
+            return List.of();
+        }
+
+        Set<String> questionCodes = new LinkedHashSet<>();
+        for (Object item : evidence) {
+            if (item instanceof Map<?, ?> record
+                    && evidenceIds.contains(record.get("id"))
+                    && record.get("question_code") instanceof String questionCode) {
+                questionCodes.add(questionCode);
+            }
+        }
+        return List.copyOf(questionCodes);
+    }
+
+    private Map<String, Object> criterion(String criterionKey) {
+        if (skillAnalysis == null || !(skillAnalysis.get("criteria_summary") instanceof Map<?, ?> summary)) {
+            return null;
+        }
+        return asMap(summary.get(criterionKey));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> asMap(Object value) {
+        return value instanceof Map<?, ?> map ? (Map<String, Object>) map : null;
     }
 
     public void updateAnalysis(Map<String, Object> skillAnalysis, Map<String, Object> cultureAnalysis) {

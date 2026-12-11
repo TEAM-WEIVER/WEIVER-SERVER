@@ -10,7 +10,8 @@ import java.util.UUID;
  * AI 최종 평가(INTERVIEW_REPORT_COMPLETED) 결과 이벤트 payload.
  *
  * <ul>
- *   <li>{@code evaluation} — 기술핏 평가. {@code criteria_summary}(역량별 요약)와 {@code overall_score}.</li>
+ *   <li>{@code evaluation} — 기술핏 평가(AI EvidenceReport). {@code criteria_summary}(7개 기준 평가)와
+ *       {@code evidence}(근거 목록). {@code overall_score}는 항상 null이다.</li>
  *   <li>{@code extracted_culturefit} — Schwartz 10개 가치별 점수(0~1). 키는 한글 가치명.</li>
  *   <li>{@code culture_axis} — 10개 점수를 정규화·그룹핑해 AI가 계산한 2차원 좌표({@code x_axis}, {@code y_axis}).</li>
  * </ul>

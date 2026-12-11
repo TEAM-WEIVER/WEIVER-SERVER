@@ -69,11 +69,11 @@ class DetailAnalysisReportRepositoryTest {
         ApplicantJobPosting postingA = postingRepository.save(posting(owner, "회사 A"));
         ApplicantJobPosting postingB = postingRepository.save(posting(owner, "회사 B"));
         ApplicantJobPosting othersPosting = postingRepository.save(posting(other, "남의 회사"));
-        InterviewSession aOld = reportedSession(owner, postingA, 4.05);
-        InterviewSession b = reportedSession(owner, postingB, 3.85);
-        InterviewSession aNew = reportedSession(owner, postingA, 4.25);
-        InterviewSession legacy = reportedSession(owner, null, 3.5);
-        InterviewSession others = reportedSession(other, othersPosting, 4.5);
+        InterviewSession aOld = reportedSession(owner, postingA, 4);
+        InterviewSession b = reportedSession(owner, postingB, 3);
+        InterviewSession aNew = reportedSession(owner, postingA, 5);
+        InterviewSession legacy = reportedSession(owner, null, 2);
+        InterviewSession others = reportedSession(other, othersPosting, 1);
         // 리포트가 없는 세션
         interviewSessionRepository.save(session(owner, postingA));
         entityManager.flush();
@@ -97,8 +97,9 @@ class DetailAnalysisReportRepositoryTest {
         });
         assertThat(reports).extracting(report -> report.getInterviewSession().getJobPosting().getCompanyName())
                 .containsExactly("회사 A", "회사 B", "회사 A");
-        // jsonb에 저장한 5점 척도 점수가 그대로 읽히고 0~100으로 환산된다
-        assertThat(reports).extracting(DetailAnalysisReport::getOverallScorePercentage).containsExactly(85, 77, 81);
+        // jsonb에 저장한 기준별 점수(1~5)와 근거 목록이 그대로 읽힌다
+        assertThat(reports).extracting(DetailAnalysisReport::getOverallScorePercentage).containsExactly(100, 60, 80);
+        assertThat(reports.get(0).getEvidenceQuestionCodes("learning")).containsExactly("S_01_00");
     }
 
     @Test
@@ -107,7 +108,7 @@ class DetailAnalysisReportRepositoryTest {
         // given
         Applicant withdrawn = applicantRepository.save(Applicant.builder().email("report-withdrawn@weiver.com").build());
         ApplicantJobPosting posting = postingRepository.save(posting(withdrawn, "회사 A"));
-        reportedSession(withdrawn, posting, 4.05);
+        reportedSession(withdrawn, posting, 4);
         withdrawn.withdraw();
         entityManager.flush();
         entityManager.clear();
@@ -123,10 +124,10 @@ class DetailAnalysisReportRepositoryTest {
         Applicant owner = applicantRepository.save(Applicant.builder().email("posting-report@weiver.com").build());
         ApplicantJobPosting postingA = postingRepository.save(posting(owner, "회사 A"));
         ApplicantJobPosting postingB = postingRepository.save(posting(owner, "회사 B"));
-        InterviewSession a1 = reportedSession(owner, postingA, 4.05);
-        InterviewSession a2 = reportedSession(owner, postingA, 4.25);
-        reportedSession(owner, postingB, 3.85);
-        reportedSession(owner, null, 3.5);
+        InterviewSession a1 = reportedSession(owner, postingA, 4);
+        InterviewSession a2 = reportedSession(owner, postingA, 5);
+        reportedSession(owner, postingB, 3);
+        reportedSession(owner, null, 2);
         interviewSessionRepository.save(session(owner, postingA));
         entityManager.flush();
         entityManager.clear();
@@ -141,12 +142,18 @@ class DetailAnalysisReportRepositoryTest {
                 assertThat(Hibernate.isInitialized(report.getInterviewSession())).isTrue());
     }
 
-    private InterviewSession reportedSession(Applicant applicant, ApplicantJobPosting posting, double overallScore) {
+    /** AI 평가 형식(criteria_summary.&lt;키&gt;.score, evidence[])으로 역량 하나와 기술 정확성에 같은 점수를 준 리포트. */
+    private InterviewSession reportedSession(Applicant applicant, ApplicantJobPosting posting, int score) {
         InterviewSession session = interviewSessionRepository.save(session(applicant, posting));
         detailAnalysisReportRepository.save(DetailAnalysisReport.builder()
                 .applicant(applicant)
                 .interviewSession(session)
-                .skillAnalysis(Map.of("overall_score", overallScore))
+                .skillAnalysis(Map.of(
+                        "criteria_summary", Map.of(
+                                "learning", Map.of("score", score, "evidence_ids", List.of("ev_0001")),
+                                "technical_accuracy", Map.of("score", score, "evidence_ids", List.of())),
+                        "evidence", List.of(Map.of("id", "ev_0001", "question_code", "S_01_00",
+                                "status", "active", "origin", "turn_observation"))))
                 .cultureAnalysis(Map.of())
                 .build());
         return session;

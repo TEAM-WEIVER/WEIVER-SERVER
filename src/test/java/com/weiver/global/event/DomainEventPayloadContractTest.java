@@ -3,6 +3,7 @@ package com.weiver.global.event;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import com.weiver.analysis.domain.DetailAnalysisReport;
 import com.weiver.analysis.event.dto.ApplicantAnalysisCompletedData;
 import com.weiver.analysis.event.dto.ApplicantAnalysisRequestedData;
 import com.weiver.applicant.event.dto.ApplicantProfileSyncCompletedData;
@@ -27,6 +28,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.UUID;
 
@@ -222,7 +224,30 @@ class DomainEventPayloadContractTest {
                   "applicant_name":"홍길동",
                   "skill_tags":["Spring","Java"],
                   "user_provided_tags":["Java"],
-                  "evaluation":{"criteria_summary":{},"overall_score":0.82},
+                  "evaluation":{
+                    "evaluation_version":"2026-11-12.1-evidence-boundaries-luna",
+                    "status":"complete",
+                    "turn_count":2,
+                    "overall_score":null,
+                    "criteria_summary":{
+                      "logic":{
+                        "criterion":"logic","assessment_status":"scored","score":4,
+                        "rationale":"주장과 근거를 순서대로 설명했다.",
+                        "evidence_ids":["ev_0001","ev_0002"],"context_evidence_ids":[]
+                      },
+                      "technical_accuracy":{
+                        "criterion":"technical_accuracy","assessment_status":"not_observed","score":null,
+                        "rationale":"기술 개념을 직접 묻지 않아 측정하지 못했다.",
+                        "evidence_ids":[],"context_evidence_ids":[]
+                      }
+                    },
+                    "evidence":[
+                      {"id":"ev_0001","turn_id":"t1","sequence":1,"question_code":"S_01_00","criterion":"logic",
+                       "status":"active","origin":"turn_observation"},
+                      {"id":"ev_0002","turn_id":"t2","sequence":2,"question_code":null,"criterion":"logic",
+                       "status":"active","origin":"turn_observation"}
+                    ]
+                  },
                   "extracted_culturefit":{
                     "자기방향":0.72,"자극":0.55,"쾌락":0.31,"성취":0.84,"권력":0.22,
                     "안전":0.61,"순응":0.48,"전통":0.35,"호의":0.76,"보편주의":0.69
@@ -234,8 +259,16 @@ class DomainEventPayloadContractTest {
         );
         assertThat(report.interviewSessionId()).isEqualTo(sessionId);
         assertThat(report.evaluation())
-                .containsKey("criteria_summary")
-                .containsEntry("overall_score", 0.82);
+                .containsKeys("criteria_summary", "evidence")
+                .containsEntry("overall_score", null);
+        // 서버는 evaluation 원문을 그대로 저장하고, 리포트 화면 값은 저장된 원문에서 읽는다(#246)
+        DetailAnalysisReport saved = DetailAnalysisReport.builder()
+                .skillAnalysis(new LinkedHashMap<>(report.evaluation())).build();
+        assertThat(saved.getCriterionScore("logic")).isEqualTo(4);
+        assertThat(saved.getCriterionScore("technical_accuracy")).isNull();
+        assertThat(saved.getCriterionRationale("technical_accuracy")).isEqualTo("기술 개념을 직접 묻지 않아 측정하지 못했다.");
+        assertThat(saved.getEvidenceQuestionCodes("logic")).containsExactly("S_01_00");
+        assertThat(saved.getOverallScorePercentage()).isEqualTo(80);
         assertThat(report.skillTags()).containsExactly("Spring", "Java");
         assertThat(report.userProvidedTags()).containsExactly("Java");
         assertThat(report.extractedCulturefit())

@@ -34,7 +34,7 @@ public class InterviewHistoryService {
 
     /**
      * 본인 공고를 확인한 뒤(404 JOB_POSTING_NOT_FOUND) 그 공고로 시작한 세션을 최근 시작순으로 돌려준다.
-     * 리포트가 있는 세션에는 기술핏 총점(5점 척도를 0~100으로 환산)을 붙이고, 없으면 null이다.
+     * 리포트가 있는 세션에는 기술핏 총점(0~100, {@link DetailAnalysisReport#getOverallScorePercentage()})을 붙이고, 없으면 null이다.
      */
     public List<InterviewSessionSummaryResponseDTO> listByPosting(String applicantPublicId, String postingPublicId) {
         ApplicantJobPosting posting = applicantJobPostingService.requireOwnedPosting(applicantPublicId, postingPublicId);

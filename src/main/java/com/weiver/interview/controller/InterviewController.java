@@ -124,9 +124,12 @@ public class InterviewController {
     @Operation(
             summary = "역량 리포트 상세 조회",
             description = "내 면접 세션의 리포트를 화면 값으로 가공해 돌려준다.\n\n"
-                    + "- `skill_fit.overall_score`: 기술핏 총점. 5점 척도를 0~100 정수로 환산한 값. 값이 없거나 0~100을 벗어나면 null\n"
-                    + "- `skill_fit.competencies`: 역량 6개의 퍼센트. 순서는 성장가능성, 일관성, 문제해결력, 논리성, "
-                    + "협업 및 팀워크, 대처능력으로 고정\n"
+                    + "- `skill_fit.overall_score`: 기술핏 총점(0~100 척도, 실제 20~100). 역량 6개와 기술 정확성 중 점수가 있는 "
+                    + "기준의 평균(1~5)을 환산한 값. 점수가 있는 기준이 없으면 null\n"
+                    + "- `skill_fit.competencies`: 역량 6개의 퍼센트(점수 1~5 ×20)와 근거 질문 코드(`evidence_question_codes`, 빈 배열 가능). "
+                    + "순서는 성장가능성, 일관성, 문제해결력, 논리성, 협업 및 팀워크, 대처능력으로 고정. 점수가 없는 역량은 빠짐\n"
+                    + "- `skill_fit.technical_accuracy`: 항상 있는 객체. 기술 정확성 등급(`level`, 1~5 또는 null)과 "
+                    + "평가 이유(`description`). `level`이 null이면 `description`은 측정하지 못한 이유\n"
                     + "- `skill_fit.skill_tags`: 기술스택 키워드(지원자 단위의 현재 값)\n"
                     + "- `culture_fit.culturefit_style`: 이 세션의 좌표로 판정한 스타일\n"
                     + "- `culture_fit.axes`: 4개 문화 축과 하위 가치의 퍼센트, `top_two_axes`: 점수 상위 2개 축\n"

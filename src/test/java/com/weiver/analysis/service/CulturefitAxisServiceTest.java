@@ -31,7 +31,7 @@ class CulturefitAxisServiceTest {
     );
 
     @Test
-    @DisplayName("축별 점수는 축에 속한 가치 원점수의 평균이다(쾌락은 자율·혁신 그룹)")
+    @DisplayName("축별 점수는 축에 속한 가치 원점수의 평균이다(쾌락은 성과·영향 그룹, AI와 같음)")
     void calculateAxisScores_AveragesRawScoresPerAxis() {
         Map<String, Double> scores = culturefitAxisService.calculateAxisScores(EXTRACTED_CULTUREFIT);
 
@@ -40,8 +40,8 @@ class CulturefitAxisServiceTest {
                 CultureAxis.SELF_ENHANCEMENT.getKey(),
                 CultureAxis.CONSERVATION.getKey(),
                 CultureAxis.SELF_TRANSCENDENCE.getKey());
-        assertThat(scores.get("openness_to_change")).isCloseTo((0.72 + 0.55 + 0.31) / 3, within(1e-9));
-        assertThat(scores.get("self_enhancement")).isCloseTo((0.84 + 0.22) / 2, within(1e-9));
+        assertThat(scores.get("openness_to_change")).isCloseTo((0.72 + 0.55) / 2, within(1e-9));
+        assertThat(scores.get("self_enhancement")).isCloseTo((0.84 + 0.22 + 0.31) / 3, within(1e-9));
         assertThat(scores.get("conservation")).isCloseTo((0.61 + 0.48 + 0.35) / 3, within(1e-9));
         assertThat(scores.get("self_transcendence")).isCloseTo((0.76 + 0.69) / 2, within(1e-9));
     }
@@ -50,8 +50,8 @@ class CulturefitAxisServiceTest {
     @DisplayName("좌표는 10개 점수를 정규화한 뒤 x = 자율·혁신 - 안정·질서, y = 성과·영향 - 관계·공동체로 계산한다")
     void calculateAxis_NormalizesThenSubtractsOpposingAxes() {
         double mean = EXTRACTED_CULTUREFIT.values().stream().mapToDouble(Double::doubleValue).sum() / 10;
-        double openness = (0.72 + 0.55 + 0.31) / 3 - mean;
-        double enhancement = (0.84 + 0.22) / 2 - mean;
+        double openness = (0.72 + 0.55) / 2 - mean;
+        double enhancement = (0.84 + 0.22 + 0.31) / 3 - mean;
         double conservation = (0.61 + 0.48 + 0.35) / 3 - mean;
         double transcendence = (0.76 + 0.69) / 2 - mean;
 
@@ -93,9 +93,28 @@ class CulturefitAxisServiceTest {
 
         assertThat(allTraits).doesNotHaveDuplicates();
         assertThat(allTraits).containsExactlyInAnyOrderElementsOf(EXTRACTED_CULTUREFIT.keySet());
-        // 쾌락은 성과·영향이 아니라 자율·혁신 그룹이다.
-        assertThat(CultureAxis.OPENNESS_TO_CHANGE.getTraits()).contains("쾌락");
-        assertThat(CultureAxis.SELF_ENHANCEMENT.getTraits()).doesNotContain("쾌락");
+        // AI calculate_culture_axis와 같다: 쾌락은 자율·혁신이 아니라 성과·영향 그룹이다.
+        assertThat(CultureAxis.SELF_ENHANCEMENT.getTraits()).containsExactly("성취", "권력", "쾌락");
+        assertThat(CultureAxis.OPENNESS_TO_CHANGE.getTraits()).containsExactly("자기방향", "자극");
+    }
+
+    @Test
+    @DisplayName("jsonb에서 읽은 가치 점수로도 축 점수를 구한다: 숫자가 아닌 값은 빼고, Map이 아니면 null이다")
+    void calculateAxisScoresFromStored_ReadsNumbersOnly() {
+        // given: jsonb에서 읽으면 정수 0이나 문자열이 섞일 수 있다
+        Map<String, Object> stored = new HashMap<>();
+        stored.put("자기방향", 1);
+        stored.put("자극", 0.5);
+        stored.put("쾌락", "0.9");
+
+        // when
+        Map<String, Double> scores = culturefitAxisService.calculateAxisScoresFromStored(stored);
+
+        // then
+        assertThat(scores.get("openness_to_change")).isCloseTo(0.75, within(1e-9));
+        assertThat(scores.get("self_enhancement")).isZero();
+        assertThat(culturefitAxisService.calculateAxisScoresFromStored(null)).isNull();
+        assertThat(culturefitAxisService.calculateAxisScoresFromStored("not a map")).isNull();
     }
 
     @Test

@@ -73,8 +73,14 @@ public class InterviewReportService {
                 .map(TechnicalSkillReport::getSkillTags)
                 .orElse(null);
 
+        // 4축 점수는 저장된 culture_axis_scores 대신 10개 가치에서 다시 계산한다. 축 매핑이 바뀌기 전에
+        // 저장된 리포트도 현재 매핑(CultureAxis)으로 축 점수와 하위 가치가 맞게 나가도록 하기 위해서다.
+        Map<String, Object> cultureAnalysis = report.getCultureAnalysis();
+        Map<String, Double> axisScores = cultureAnalysis == null ? null
+                : culturefitAxisService.calculateAxisScoresFromStored(cultureAnalysis.get("extracted_culturefit"));
+
         return InterviewReportDetailResponseDTO.of(
-                session, report, resolveCulturefitStyle(report.getCultureAnalysis()), skillTags);
+                session, report, resolveCulturefitStyle(cultureAnalysis), axisScores, skillTags);
     }
 
     /** 본인 세션의 면접 스크립트. 없거나 타인 세션이면 404 INTERVIEW_SESSION_NOT_FOUND다. */
