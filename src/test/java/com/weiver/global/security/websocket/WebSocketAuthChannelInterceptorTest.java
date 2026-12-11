@@ -11,6 +11,7 @@ import com.weiver.global.security.jwt.repository.TokenVersionRepository;
 import com.weiver.global.security.principal.AuthenticatedPrincipal;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
@@ -25,11 +26,17 @@ import org.springframework.security.access.AccessDeniedException;
 
 import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
+import java.security.Principal;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class WebSocketAuthChannelInterceptorTest {
@@ -139,16 +146,16 @@ class WebSocketAuthChannelInterceptorTest {
         when(blacklistTokenRepository.exists(accessToken)).thenReturn(false);
         when(tokenVersionRepository.getCurrentVersion(PUBLIC_ID, ROLE)).thenReturn(TOKEN_VERSION + 1);
 
-        // when & then: 이미 연결된 세션의 SEND는 이 검사를 거치지 않는다(#254)
+        // when & then: CONNECT 단계에서 거부된다
         assertThatThrownBy(() -> interceptor.preSend(message, channel))
                 .isInstanceOf(AccessDeniedException.class)
                 .hasMessage("Invalid WebSocket access token version");
         assertThat(accessor.getUser()).isNull();
     }
 
-    @DisplayName("기발급 기업 principal을 가진 기존 STOMP 연결은 SEND·SUBSCRIBE에서 차단한다")
+    @DisplayName("기발급 기업 principal을 가진 기존 STOMP 연결은 SEND·MESSAGE·SUBSCRIBE에서 차단한다")
     @ParameterizedTest
-    @EnumSource(value = StompCommand.class, names = {"SEND", "SUBSCRIBE"})
+    @EnumSource(value = StompCommand.class, names = {"SEND", "MESSAGE", "SUBSCRIBE"})
     void rejectsExistingCompanyPrincipal(StompCommand command) {
         var accessor = StompHeaderAccessor.create(command);
         accessor.setUser(new UsernamePasswordAuthenticationToken(
@@ -157,6 +164,149 @@ class WebSocketAuthChannelInterceptorTest {
 
         assertThatThrownBy(() -> interceptor.preSend(message, channel))
                 .isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
+    @DisplayName("CONNECT에 성공하면 검증한 토큰 버전을 세션 속성에 남긴다(#254)")
+    void connect_Success_StoresTokenVersionInSession() {
+        // given
+        String accessToken = jwtTokenProvider.createAccessToken(PUBLIC_ID, ROLE, TOKEN_VERSION);
+        StompHeaderAccessor accessor = connectAccessor("Authorization", "Bearer " + accessToken);
+        Message<byte[]> message = MessageBuilder.createMessage(new byte[0], accessor.getMessageHeaders());
+        stubRepositories(accessToken);
+
+        // when
+        interceptor.preSend(message, channel);
+
+        // then
+        assertThat(accessor.getSessionAttributes()).containsEntry("connectedTokenVersion", TOKEN_VERSION);
+    }
+
+    @Test
+    @DisplayName("CONNECT에 세션 속성이 없으면 AccessDeniedException이 발생하고 사용자를 설정하지 않는다(#254)")
+    void connect_WithoutSessionAttributes_Denied() {
+        // given
+        String accessToken = jwtTokenProvider.createAccessToken(PUBLIC_ID, ROLE, TOKEN_VERSION);
+        StompHeaderAccessor accessor = connectAccessor("Authorization", "Bearer " + accessToken);
+        accessor.setSessionAttributes(null);
+        Message<byte[]> message = MessageBuilder.createMessage(new byte[0], accessor.getMessageHeaders());
+        stubRepositories(accessToken);
+
+        // when & then
+        assertThatThrownBy(() -> interceptor.preSend(message, channel))
+                .isInstanceOf(AccessDeniedException.class)
+                .hasMessage("WebSocket session attributes are required");
+        assertThat(accessor.getUser()).isNull();
+    }
+
+    @DisplayName("연결 뒤 토큰 버전이 그대로면 SEND·SUBSCRIBE를 통과시킨다(#254)")
+    @ParameterizedTest
+    @EnumSource(value = StompCommand.class, names = {"SEND", "SUBSCRIBE"})
+    void connectedSession_WithSameTokenVersion_Passes(StompCommand command) {
+        // given
+        ConnectedSession session = connect();
+        Message<byte[]> message = sessionMessage(command, session);
+        when(tokenVersionRepository.getCurrentVersion(PUBLIC_ID, ROLE)).thenReturn(TOKEN_VERSION);
+
+        // when
+        Message<?> result = interceptor.preSend(message, channel);
+
+        // then
+        assertThat(result).isSameAs(message);
+    }
+
+    @DisplayName("연결 뒤 탈퇴·비밀번호 변경으로 토큰 버전이 오르면 SEND·MESSAGE·SUBSCRIBE를 거부한다(#254)")
+    @ParameterizedTest
+    @EnumSource(value = StompCommand.class, names = {"SEND", "MESSAGE", "SUBSCRIBE"})
+    void connectedSession_AfterTokenVersionIncrease_Denied(StompCommand command) {
+        // given: 버전 0으로 연결한 뒤 현재 버전이 1로 올랐다
+        ConnectedSession session = connect();
+        Message<byte[]> message = sessionMessage(command, session);
+        when(tokenVersionRepository.getCurrentVersion(PUBLIC_ID, ROLE)).thenReturn(TOKEN_VERSION + 1);
+
+        // when & then
+        assertThatThrownBy(() -> interceptor.preSend(message, channel))
+                .isInstanceOf(AccessDeniedException.class)
+                .hasMessage("Invalid WebSocket access token version");
+    }
+
+    @DisplayName("세션 속성에 연결 때 토큰 버전이 없으면 SEND·MESSAGE·SUBSCRIBE를 거부한다(#254)")
+    @ParameterizedTest
+    @EnumSource(value = StompCommand.class, names = {"SEND", "MESSAGE", "SUBSCRIBE"})
+    void sessionWithoutConnectedTokenVersion_Denied(StompCommand command) {
+        // given
+        StompHeaderAccessor accessor = StompHeaderAccessor.create(command);
+        accessor.setUser(new UsernamePasswordAuthenticationToken(new AuthenticatedPrincipal(PUBLIC_ID, ROLE), null));
+        accessor.setSessionAttributes(new HashMap<>());
+        Message<byte[]> message = MessageBuilder.createMessage(new byte[0], accessor.getMessageHeaders());
+
+        // when & then
+        assertThatThrownBy(() -> interceptor.preSend(message, channel))
+                .isInstanceOf(AccessDeniedException.class)
+                .hasMessage("WebSocket session token version is missing");
+        verifyNoInteractions(tokenVersionRepository);
+    }
+
+    @DisplayName("세션 속성 맵이 없거나 저장된 버전이 Long이 아니면 SEND를 거부한다(#254)")
+    @ParameterizedTest
+    @MethodSource("invalidSessionAttributes")
+    void sessionWithInvalidConnectedTokenVersion_Denied(Map<String, Object> sessionAttributes) {
+        // given
+        StompHeaderAccessor accessor = StompHeaderAccessor.create(StompCommand.SEND);
+        accessor.setUser(new UsernamePasswordAuthenticationToken(new AuthenticatedPrincipal(PUBLIC_ID, ROLE), null));
+        accessor.setSessionAttributes(sessionAttributes);
+        Message<byte[]> message = MessageBuilder.createMessage(new byte[0], accessor.getMessageHeaders());
+
+        // when & then
+        assertThatThrownBy(() -> interceptor.preSend(message, channel))
+                .isInstanceOf(AccessDeniedException.class)
+                .hasMessage("WebSocket session token version is missing");
+        verifyNoInteractions(tokenVersionRepository);
+    }
+
+    static Stream<Map<String, Object>> invalidSessionAttributes() {
+        return Stream.of(
+                null,
+                Map.of("connectedTokenVersion", "0"),
+                Map.of("connectedTokenVersion", 0)
+        );
+    }
+
+    @DisplayName("CONNECT로 인증하지 않은 연결의 SEND·MESSAGE·SUBSCRIBE는 거부한다(#254)")
+    @ParameterizedTest
+    @EnumSource(value = StompCommand.class, names = {"SEND", "MESSAGE", "SUBSCRIBE"})
+    void unauthenticatedSession_Denied(StompCommand command) {
+        // given: CONNECT를 거치지 않아 사용자가 없다
+        StompHeaderAccessor accessor = StompHeaderAccessor.create(command);
+        accessor.setSessionAttributes(new HashMap<>());
+        Message<byte[]> message = MessageBuilder.createMessage(new byte[0], accessor.getMessageHeaders());
+
+        // when & then
+        assertThatThrownBy(() -> interceptor.preSend(message, channel))
+                .isInstanceOf(AccessDeniedException.class)
+                .hasMessage("WebSocket authentication is required");
+        verifyNoInteractions(tokenVersionRepository);
+    }
+
+    /** CONNECT를 실제로 통과시켜 사용자와 세션 속성을 얻는다. */
+    private ConnectedSession connect() {
+        String accessToken = jwtTokenProvider.createAccessToken(PUBLIC_ID, ROLE, TOKEN_VERSION);
+        StompHeaderAccessor accessor = connectAccessor("Authorization", "Bearer " + accessToken);
+        stubRepositories(accessToken);
+        interceptor.preSend(MessageBuilder.createMessage(new byte[0], accessor.getMessageHeaders()), channel);
+        reset(tokenVersionRepository);
+        return new ConnectedSession(accessor.getUser(), accessor.getSessionAttributes());
+    }
+
+    /** 같은 연결에서 이어 보낸 메시지. Spring은 연결의 사용자와 세션 속성을 메시지마다 채운다. */
+    private Message<byte[]> sessionMessage(StompCommand command, ConnectedSession session) {
+        StompHeaderAccessor accessor = StompHeaderAccessor.create(command);
+        accessor.setUser(session.user());
+        accessor.setSessionAttributes(session.attributes());
+        return MessageBuilder.createMessage(new byte[0], accessor.getMessageHeaders());
+    }
+
+    private record ConnectedSession(Principal user, Map<String, Object> attributes) {
     }
 
     private String buildLegacyToken() {
@@ -175,6 +325,8 @@ class WebSocketAuthChannelInterceptorTest {
     private StompHeaderAccessor connectAccessor(String headerName, String headerValue) {
         StompHeaderAccessor accessor = StompHeaderAccessor.create(StompCommand.CONNECT);
         accessor.setNativeHeader(headerName, headerValue);
+        // 실제 연결에서는 Spring이 WebSocket 세션의 속성 맵을 넣어 준다.
+        accessor.setSessionAttributes(new HashMap<>());
         accessor.setLeaveMutable(true);
         return accessor;
     }
