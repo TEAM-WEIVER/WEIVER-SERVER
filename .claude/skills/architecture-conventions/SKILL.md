@@ -5,7 +5,7 @@ description: WEIVER 서버의 계층형(layered) 아키텍처를 정의한다. c
 
 # architecture-conventions (WEIVER)
 
-WEIVER는 "검증된 인재와 기업을 연결하는" **AI 면접 · 채용 매칭 플랫폼**의 백엔드 서버다.
+WEIVER는 **AI 면접 서비스**의 백엔드 서버다.
 아키텍처는 **전통적 계층형(layered)** 이다. DDD 헥사고날·포트/어댑터가 **아니다** —
 `domain` 패키지가 곧 JPA 엔티티이고, 도메인 모델과 엔티티를 분리하지 않는다.
 
@@ -30,19 +30,22 @@ com.weiver.global.<area>         ← 컨텍스트에 속하지 않는 공통 기
 
 | 컨텍스트 | 책임 | 컨트롤러 | AI 이벤트 |
 |---|---|---|---|
-| `auth` | 인증·토큰 발급·이메일 인증 (지원자/기업) | ✅ 3개 | — |
+| `auth` | 구직자 인증·토큰 발급·이메일 인증·카카오 로그인 | ✅ 4개 | — |
 | `applicant` | 구직자 프로필·학력·수상·자격증·경력 | ✅ | 프로필 동기화 트리거 |
-| `company` | 기업 정보 | ✅ | — |
-| `jobposting` | 기업 채용 공고(JD) | ✅ | JD 분석 |
+| `jobposting` | 구직자 지원 공고·공고 노트 | ✅ | JD 분석 결과 수신(기업용 잔여, #244) |
 | `essay` | 자기소개서(문항/답변) | ✅ | — |
 | `portfolio` | 구직자 포트폴리오 | ✅ | 프로필 변경 트리거 |
-| `interview` | AI 면접 세션 (WebSocket + 이벤트 상태기계) | ✅(WebSocket) | 질문 생성·스크립트 저장·리포트 |
-| `analysis` | 지원자 AI 분석 리포트 저장/조회 | ✕ (이벤트 수신) | 지원자 분석 결과 |
-| `matching` | 기업↔구직자 매칭 결과·리포트 | ✅ 2개 | 매칭 |
-| `notification` | 기업 알림 | ✕ (dashboard 경유) | — |
-| `dashboard` | 기업 대시보드 집계(여러 컨텍스트 조합) | ✅ | — |
+| `interview` | AI 면접 세션(WebSocket + 이벤트 상태기계)·역량 리포트 조회 | ✅(REST + WebSocket) | 질문 생성·스크립트 저장·리포트 |
+| `analysis` | 지원자 AI 분석 리포트 저장 | ✕ (이벤트 수신) | 지원자 분석 결과 |
+| `inquiry` | 문의사항 제출 | ✅ | — |
+| `company` | 기업 엔티티(기업 기능 종료 뒤 잔여) | ✕ | — |
+| `matching` | 기업↔구직자 매칭 결과(기업 기능 종료 뒤 잔여) | ✕ | 매칭 결과 수신(잔여, #244) |
+| `notification` | 기업 알림 엔티티(기업 기능 종료 뒤 잔여) | ✕ | — |
 
-- 컨트롤러가 없는 컨텍스트(`analysis`, `notification`)는 **자체 HTTP API를 노출하지 않는다.**
+- **기업 기능은 #235에서 종료됐다.** 기업 로그인·공고 관리·대시보드·매칭 API는 없다. `company`·`matching`·
+  `notification`에는 엔티티·리포지토리와 늦게 도착하는 기업 결과를 받는 핸들러만 남아 있고, 정리는 #244에서 한다.
+  여기에 새 기능을 추가하지 않는다.
+- 컨트롤러가 없는 컨텍스트(`analysis`, `company`, `matching`, `notification`)는 **자체 HTTP API를 노출하지 않는다.**
   이벤트로 데이터를 받거나, 다른 컨텍스트 서비스가 조합해 노출한다.
 - `global`은 컨텍스트가 아니다(§3.2).
 
@@ -151,7 +154,7 @@ public class ApplicantService {
 }
 ```
 
-- `dashboard`는 `JobPostingService`·`NotificationService`를 주입해 화면용 데이터를 조합한다.
+- `interview`의 `InterviewReportService`는 `analysis`의 리포트 repository를 주입해 역량 리포트 응답을 조합한다.
 - `interview`의 `InterviewFlowService`는 `analysis`·`applicant`의 repository를 주입해 면접 질문
   payload를 만든다.
 
@@ -162,7 +165,7 @@ Spring 서버와 **RabbitMQ 토픽 익스체인지로만** 주고받는다(HTTP/
 
 이벤트로 연결하는 기준:
 - 처리가 **AI 서버(외부 프로세스)** 를 거친다 → 반드시 이벤트
-- 처리가 오래 걸리거나 **여러 단계 파이프라인**이다(프로필 동기화 → 분석 → 매칭, 면접 플로우)
+- 처리가 오래 걸리거나 **여러 단계 파이프라인**이다(프로필 동기화 → 분석, 면접 질문 → 스크립트 저장 → 리포트)
 - 발신 컨텍스트가 수신 결과를 **즉시 기다릴 필요가 없다**
 
 동기 직접 호출로 두는 기준:

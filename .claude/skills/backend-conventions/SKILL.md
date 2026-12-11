@@ -180,7 +180,8 @@ public record EducationRequestDTO(
 - 외부 JSON 필드가 snake_case면 `@JsonProperty("snake_case")`, 내부는 camelCase.
 - 도메인 DTO는 **`~DTO` 접미사**(`JobPostingRequestDTO`, `JobPostingResponseDTO`). `global` 공통 DTO는
   무접미사 의미 이름(`ApiResponse`, `ErrorResponse`) → global-conventions §1.2.
-- 페이징 응답은 컨텍스트별 `PageInfo` + `*PageResponseDTO.of(Page, content)` → global-conventions §2.1.
+- 페이징 응답은 컨텍스트별 페이지 정보 record + `*PageResponseDTO.of(Page, content)` → global-conventions §2.2.
+  현재 코드에는 페이징 응답 API가 없다.
 - Swagger `@Schema(description=, example=)`를 컴포넌트에 붙인다.
 
 ---
