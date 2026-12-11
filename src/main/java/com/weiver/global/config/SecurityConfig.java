@@ -70,6 +70,8 @@ public class SecurityConfig {
                                 )
                         ).toArray(String[]::new)
                 )
+                .ignoringRequestMatchers(PathPatternRequestMatcher.withDefaults()
+                        .matcher(HttpMethod.POST, WhiteListConfig.KAKAO_UNLINK_WEBHOOK_PATH))
         );
         http.formLogin(AbstractHttpConfigurer::disable);
         http.httpBasic(AbstractHttpConfigurer::disable);
@@ -106,7 +108,10 @@ public class SecurityConfig {
                         ).permitAll()
                         .requestMatchers(HttpMethod.PATCH, "/api/auth/applicants/password").permitAll()
                         .requestMatchers(HttpMethod.GET, WhiteListConfig.KAKAO_CALLBACK_PATH).permitAll()
+                        .requestMatchers(HttpMethod.POST, WhiteListConfig.KAKAO_UNLINK_WEBHOOK_PATH).permitAll()
                         .requestMatchers(HttpMethod.POST, WhiteListConfig.kakaoPublicPostPaths().toArray(String[]::new)).permitAll()
+                        .requestMatchers(HttpMethod.DELETE, "/api/auth/applicants/me",
+                                "/api/auth/applicants/me/kakao").hasRole("APPLICANT")
                         .requestMatchers(WhiteListConfig.KAKAO_AUTH_PATH + "/**",
                                 "/api/auth/applicants/me/login-methods",
                                 "/api/auth/applicants/me/password/setup",

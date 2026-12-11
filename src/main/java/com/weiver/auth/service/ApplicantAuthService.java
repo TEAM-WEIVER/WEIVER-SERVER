@@ -11,7 +11,6 @@ import com.weiver.auth.dto.response.ApplicantPasswordVerifyResponseDTO;
 import com.weiver.auth.dto.response.ApplicantSignupInitResponseDTO;
 import com.weiver.auth.repository.ApplicantEmailSendLimitRepository;
 import com.weiver.auth.repository.ApplicantEmailVerificationRepository;
-import com.weiver.auth.repository.ApplicantKakaoAccountRepository;
 import com.weiver.auth.repository.ApplicantPasswordReauthTokenRepository;
 import com.weiver.auth.repository.ApplicantSignupTokenRepository;
 import com.weiver.auth.repository.LoginAttemptRepository;
@@ -66,7 +65,6 @@ public class ApplicantAuthService {
     private final ApplicantRepository applicantRepository;
     private final ApplicantAgreementRepository applicantAgreementRepository;
     private final ApplicantEmailVerificationRepository emailVerificationRepository;
-    private final ApplicantKakaoAccountRepository applicantKakaoAccountRepository;
     private final ApplicantSignupTokenRepository signupTokenRepository;
     private final ApplicantPasswordReauthTokenRepository passwordReauthTokenRepository;
     private final TokenVersionRepository tokenVersionRepository;
@@ -258,8 +256,8 @@ public class ApplicantAuthService {
     }
 
     void invalidateSessions(Applicant applicant) {
-        tokenVersionRepository.increaseVersion(applicant.getPublicId(), applicant.getRole());
         refreshTokenRepository.deleteByPublicId(applicant.getPublicId(), applicant.getRole());
+        tokenVersionRepository.increaseVersion(applicant.getPublicId(), applicant.getRole());
     }
 
     /**
@@ -396,7 +394,7 @@ public class ApplicantAuthService {
 
         // 로그인 경로에서는 계정 미존재와 비밀번호 불일치를 동일한 오류(INVALID_PASSWORD)로 통일해 이메일 열거를 차단한다.
         // 계정이 없는 경우도 시도로 센다.
-        Applicant applicant = applicantRepository.findByEmailAndDeletedFalse(email).orElse(null);
+        Applicant applicant = applicantRepository.findByEmailAndDeletedFalseForUpdate(email).orElse(null);
 
         // 시도는 tryAcquire에서 이미 셌으므로 실패 시 추가 Redis 호출은 없다.
         if (applicant == null || !applicant.hasLocalPassword()
@@ -453,22 +451,6 @@ public class ApplicantAuthService {
                 refreshToken,
                 userRole
         );
-    }
-
-    @Transactional
-    public void withdraw(String publicId) {
-        Applicant applicant = applicantRepository.findByPublicIdAndDeletedFalseForUpdate(publicId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.APPLICANT_NOT_FOUND));
-        if (applicantKakaoAccountRepository.existsByApplicant_ApplicantId(applicant.getApplicantId())) {
-            throw new BusinessException(ErrorCode.KAKAO_WITHDRAWAL_UNAVAILABLE);
-        }
-
-        refreshTokenRepository.deleteByPublicId(
-                applicant.getPublicId(),
-                applicant.getRole()
-        );
-
-        applicant.withdraw();
     }
 
     void validatePasswordConfirm(String password, String passwordConfirm) {

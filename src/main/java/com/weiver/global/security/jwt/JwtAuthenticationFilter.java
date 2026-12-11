@@ -57,7 +57,8 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         String path = request.getRequestURI().substring(request.getContextPath().length());
         if (path.startsWith(WhiteListConfig.KAKAO_AUTH_PATH + "/")) {
             return (HttpMethod.GET.matches(request.getMethod()) && WhiteListConfig.KAKAO_CALLBACK_PATH.equals(path))
-                    || (HttpMethod.POST.matches(request.getMethod()) && WhiteListConfig.kakaoPublicPostPaths().contains(path));
+                    || (HttpMethod.POST.matches(request.getMethod()) && (WhiteListConfig.KAKAO_UNLINK_WEBHOOK_PATH.equals(path)
+                    || WhiteListConfig.kakaoPublicPostPaths().contains(path)));
         }
         return WHITELIST_PATHS.stream().anyMatch(pattern -> PATH_MATCHER.match(pattern, path));
     }
