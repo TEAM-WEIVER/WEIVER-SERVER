@@ -8,6 +8,7 @@ import com.weiver.analysis.repository.DetailAnalysisReportRepository;
 import com.weiver.analysis.repository.TechnicalSkillReportRepository;
 import com.weiver.analysis.service.CulturefitAxisService;
 import com.weiver.analysis.type.CulturefitStyle;
+import com.weiver.analysis.type.SkillCompetency;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.weiver.applicant.domain.Applicant;
@@ -43,6 +44,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
@@ -53,12 +55,14 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 
 import java.time.LocalDateTime;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatNoException;
@@ -736,10 +740,7 @@ class InterviewFlowServiceTest {
         Applicant applicant = applicant();
         UUID sessionId = UUID.randomUUID();
         InterviewSession session = session(sessionId, applicant, InterviewSessionStatus.REPORT_REQUESTED, List.of());
-        Map<String, Object> evaluation = new LinkedHashMap<>();
-        evaluation.put("evaluation_version", "2026-11-12.1-evidence-boundaries-luna");
-        evaluation.put("criteria_summary", Map.of("logic", Map.of("score", 4, "evidence_ids", List.of("ev_0001"))));
-        evaluation.put("overall_score", null);
+        Map<String, Object> evaluation = validEvaluation();
 
         given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
         given(applicantRepository.findById(1L)).willReturn(Optional.of(applicant));
@@ -807,8 +808,8 @@ class InterviewFlowServiceTest {
                 .culturefitStyles(CulturefitStyle.STEADY_SUPPORTER)
                 .culturefitTag(List.of("주도성"))
                 .build();
-        Map<String, Object> evaluation = Map.of(
-                "evaluation_version", "updated-version", "criteria_summary", Map.of("logic", Map.of("score", 5)));
+        Map<String, Object> evaluation = validEvaluation();
+        evaluation.put("evaluation_version", "updated-version");
 
         given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
         given(applicantRepository.findById(1L)).willReturn(Optional.of(applicant));
@@ -852,7 +853,7 @@ class InterviewFlowServiceTest {
 
         interviewFlowService.handleReportCompleted(reportCompleted(
                 sessionId,
-                Map.of("criteria_summary", Map.of()),
+                validEvaluation(),
                 null
         ));
 
@@ -882,13 +883,138 @@ class InterviewFlowServiceTest {
 
         assertThatThrownBy(() -> interviewFlowService.handleReportCompleted(reportCompleted(
                 sessionId,
-                Map.of("criteria_summary", Map.of()),
+                validEvaluation(),
                 new CultureAxisData(0.1, 0.1)
         )))
                 .isInstanceOf(NonRetryableEventException.class)
                 .hasMessage("interview report completed event is out of order");
 
         verifyNoInteractions(detailAnalysisReportRepository);
+    }
+
+    @ParameterizedTest(name = "[{index}] status={0}")
+    @NullSource
+    @ValueSource(strings = {"partial", "failed"})
+    @DisplayName("#251: evaluation.status가 complete가 아니거나 없으면 저장하지 않고 재처리 불가 예외로 거절한다")
+    void handleReportCompleted_RejectsIncompleteEvaluation(String status) {
+        // given: AI status는 complete / partial / failed 중 하나다
+        Map<String, Object> evaluation = validEvaluation();
+        evaluation.put("status", status);
+
+        // when & then
+        assertRejected(UUID.randomUUID(), evaluation, "evaluation.status must be complete");
+    }
+
+    @Test
+    @DisplayName("#251: criteria_summary가 없거나 Map이 아니면 거절한다")
+    void handleReportCompleted_RejectsMissingCriteriaSummary() {
+        // given
+        Map<String, Object> missing = validEvaluation();
+        missing.remove("criteria_summary");
+        Map<String, Object> notMap = validEvaluation();
+        notMap.put("criteria_summary", List.of("logic"));
+
+        // when & then
+        assertRejected(UUID.randomUUID(), missing, "evaluation.criteria_summary is required");
+        assertRejected(UUID.randomUUID(), notMap, "evaluation.criteria_summary is required");
+    }
+
+    @ParameterizedTest(name = "[{index}] criterion={0}")
+    @MethodSource("assessmentCriteriaKeys")
+    @DisplayName("#251: 7개 기준 중 하나라도 빠지면 거절한다")
+    void handleReportCompleted_RejectsMissingCriterion(String key) {
+        // given
+        Map<String, Object> evaluation = validEvaluation();
+        criteriaOf(evaluation).remove(key);
+
+        // when & then
+        assertRejected(UUID.randomUUID(), evaluation, "evaluation.criteria_summary." + key + " is required");
+    }
+
+    @Test
+    @DisplayName("#251: 기준 값이 Map이 아니면 빠진 기준으로 보고 거절한다")
+    void handleReportCompleted_RejectsCriterionNotMap() {
+        // given
+        Map<String, Object> evaluation = validEvaluation();
+        criteriaOf(evaluation).put("logic", 4);
+
+        // when & then
+        assertRejected(UUID.randomUUID(), evaluation, "evaluation.criteria_summary.logic is required");
+    }
+
+    @ParameterizedTest(name = "[{index}] score={0}")
+    @MethodSource("invalidScores")
+    @DisplayName("#251: 기준 점수가 null도 1~5 정수도 아니면 거절한다")
+    void handleReportCompleted_RejectsInvalidScore(Object score) {
+        // given
+        Map<String, Object> evaluation = validEvaluation();
+        Map<String, Object> learning = new HashMap<>();
+        learning.put("score", score);
+        criteriaOf(evaluation).put("learning", learning);
+
+        // when & then
+        assertRejected(UUID.randomUUID(), evaluation,
+                "evaluation.criteria_summary.learning.score must be null or an integer from 1 to 5");
+    }
+
+    @Test
+    @DisplayName("#251: evaluation_version은 확인하지 않고, 4.0처럼 정수값인 실수 점수와 null 점수는 통과해 4점으로 저장된다")
+    void handleReportCompleted_AcceptsNullScoreIntegralDoubleAndAnyVersion() {
+        // given: 논리성만 4.0, 나머지 6개 기준은 null
+        Applicant applicant = applicant();
+        UUID sessionId = UUID.randomUUID();
+        InterviewSession session = session(sessionId, applicant, InterviewSessionStatus.REPORT_REQUESTED, List.of());
+        Map<String, Object> evaluation = validEvaluation();
+        evaluation.remove("evaluation_version");
+        criteriaOf(evaluation).put("logic", Map.of("score", 4.0));
+        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        given(applicantRepository.findById(1L)).willReturn(Optional.of(applicant));
+        given(detailAnalysisReportRepository.findByInterviewSession_InterviewSessionId(sessionId)).willReturn(Optional.empty());
+        given(technicalSkillReportRepository.findByApplicant_ApplicantId(1L)).willReturn(Optional.empty());
+        given(cultureReportRepository.findByApplicant_ApplicantId(1L)).willReturn(Optional.empty());
+
+        // when
+        interviewFlowService.handleReportCompleted(reportCompleted(sessionId, evaluation, new CultureAxisData(0.1, 0.1)));
+
+        // then: 저장한 리포트에서 4점, 총점 80으로 읽힌다
+        ArgumentCaptor<DetailAnalysisReport> reportCaptor = ArgumentCaptor.forClass(DetailAnalysisReport.class);
+        verify(detailAnalysisReportRepository).save(reportCaptor.capture());
+        assertThat(reportCaptor.getValue().getCriterionScore("logic")).isEqualTo(4);
+        assertThat(reportCaptor.getValue().getOverallScorePercentage()).isEqualTo(80);
+        assertThat(session.getSessionStatus()).isEqualTo(InterviewSessionStatus.REPORT_COMPLETED);
+    }
+
+    @Test
+    @DisplayName("evaluation이 없으면 재처리 불가 예외로 거절한다")
+    void handleReportCompleted_RejectsMissingEvaluation() {
+        // given
+        UUID sessionId = UUID.randomUUID();
+
+        // when & then
+        assertThatThrownBy(() -> interviewFlowService.handleReportCompleted(
+                reportCompleted(sessionId, null, new CultureAxisData(0.1, 0.1))))
+                .isInstanceOf(NonRetryableEventException.class)
+                .hasMessage("evaluation is required");
+        verifyNoInteractions(interviewSessionRepository, detailAnalysisReportRepository);
+    }
+
+    static Stream<String> assessmentCriteriaKeys() {
+        return SkillCompetency.ASSESSMENT_CRITERIA_KEYS.stream();
+    }
+
+    /** AI는 Integer 1~5나 null만 보낸다. 범위 밖 정수, 소수, 정수값이 아닌 실수, 문자열·불리언·목록은 거절한다. */
+    static Stream<Object> invalidScores() {
+        return Stream.of(0, 6, -1, 4.5, 0.0, 6.0, "4", true, List.of(4));
+    }
+
+    /** 거부되면 메시지에 세션 ID가 붙고, 세션 조회·지원자 조회·리포트 저장·지원자 리포트 갱신이 하나도 일어나지 않는다. */
+    private void assertRejected(UUID sessionId, Map<String, Object> evaluation, String reason) {
+        assertThatThrownBy(() -> interviewFlowService.handleReportCompleted(
+                reportCompleted(sessionId, evaluation, new CultureAxisData(0.1, 0.1))))
+                .isInstanceOf(NonRetryableEventException.class)
+                .hasMessage(reason + " (interview_session_id=" + sessionId + ")");
+        verifyNoInteractions(interviewSessionRepository, applicantRepository, detailAnalysisReportRepository,
+                technicalSkillReportRepository, cultureReportRepository);
     }
 
     @Test
@@ -902,7 +1028,7 @@ class InterviewFlowServiceTest {
                 "홍길동",
                 List.of("Spring"),
                 List.of("Java"),
-                Map.of("criteria_summary", Map.of()),
+                validEvaluation(),
                 Map.of(),
                 new CultureAxisData(0.1, 0.1)
         )))
@@ -1049,7 +1175,7 @@ class InterviewFlowServiceTest {
 
         // when
         interviewFlowService.handleReportCompleted(reportCompleted(
-                sessionId, Map.of("criteria_summary", Map.of()), new CultureAxisData(0.1, 0.1)));
+                sessionId, validEvaluation(), new CultureAxisData(0.1, 0.1)));
 
         // then
         assertThat(roundtripCount("interview_report", "completed")).isEqualTo(1);
@@ -1077,7 +1203,7 @@ class InterviewFlowServiceTest {
 
         // when
         interviewFlowService.handleReportCompleted(reportCompleted(
-                sessionId, Map.of("criteria_summary", Map.of()), new CultureAxisData(0.1, 0.1)));
+                sessionId, validEvaluation(), new CultureAxisData(0.1, 0.1)));
 
         // then
         assertThat(meterRegistry.find("weiver.ai.roundtrip").timers()).isEmpty();
@@ -1140,6 +1266,30 @@ class InterviewFlowServiceTest {
     private double roundtripSeconds(String flow, String outcome) {
         return meterRegistry.get("weiver.ai.roundtrip").tag("flow", flow).tag("outcome", outcome).timer()
                 .totalTime(java.util.concurrent.TimeUnit.SECONDS);
+    }
+
+    /** AI 평가(EvidenceReport) 발췌: status complete, 7개 기준. 논리성만 점수가 있고 나머지는 근거 부족(score null)이다. */
+    private Map<String, Object> validEvaluation() {
+        Map<String, Object> criteria = new LinkedHashMap<>();
+        for (String key : SkillCompetency.ASSESSMENT_CRITERIA_KEYS) {
+            Map<String, Object> unscored = new HashMap<>();
+            unscored.put("score", null);
+            unscored.put("assessment_status", "not_observed");
+            criteria.put(key, unscored);
+        }
+        criteria.put("logic", Map.of("score", 4, "assessment_status", "scored", "evidence_ids", List.of("ev_0001")));
+
+        Map<String, Object> evaluation = new LinkedHashMap<>();
+        evaluation.put("status", "complete");
+        evaluation.put("evaluation_version", "2026-11-12.1-evidence-boundaries-luna");
+        evaluation.put("overall_score", null);
+        evaluation.put("criteria_summary", criteria);
+        return evaluation;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> criteriaOf(Map<String, Object> evaluation) {
+        return (Map<String, Object>) evaluation.get("criteria_summary");
     }
 
     private InterviewReportCompletedData reportCompleted(

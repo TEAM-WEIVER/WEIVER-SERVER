@@ -6,6 +6,7 @@ import com.weiver.analysis.domain.TechnicalSkillReport;
 import com.weiver.analysis.event.ApplicantAnalysisEventService;
 import com.weiver.analysis.repository.TechnicalSkillReportRepository;
 import com.weiver.analysis.service.CulturefitAxisService;
+import com.weiver.analysis.type.SkillCompetency;
 import com.weiver.applicant.domain.Applicant;
 import com.weiver.applicant.domain.ApplicantAnalysisSubmission;
 import com.weiver.applicant.domain.Resume;
@@ -143,6 +144,8 @@ import java.time.Duration;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.YearMonth;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -432,7 +435,7 @@ class PostingInterviewFlowIntegrationTest {
                 reply(nextRequest(EventType.INTERVIEW_REPORT_REQUESTED, sessionId), EventType.INTERVIEW_REPORT_COMPLETED,
                         new InterviewReportCompletedData(applicantId, sessionId, "홍길동",
                                 List.of("Spring"), List.of(),
-                                Map.of("criteria_summary", Map.of("logic", Map.of("score", scores.get(sessionId)))),
+                                evaluation(scores.get(sessionId)),
                                 CULTUREFIT, null));
                 await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
                         assertThat(history.getDetail(ownerId, sessionId).status()).isEqualTo("REPORT_COMPLETED"));
@@ -506,6 +509,18 @@ class PostingInterviewFlowIntegrationTest {
         } finally {
             client.stop();
         }
+    }
+
+    /** AI 평가(EvidenceReport) 발췌: status complete, 7개 기준(#251). 논리성 점수로 세션을 구분하고 나머지는 근거 부족이다. */
+    private Map<String, Object> evaluation(int logicScore) {
+        Map<String, Object> criteria = new LinkedHashMap<>();
+        for (String key : SkillCompetency.ASSESSMENT_CRITERIA_KEYS) {
+            Map<String, Object> unscored = new HashMap<>();
+            unscored.put("score", null);
+            criteria.put(key, unscored);
+        }
+        criteria.put("logic", Map.of("score", logicScore));
+        return Map.of("status", "complete", "criteria_summary", criteria);
     }
 
     private void assertForbidden(ResponseEntity<JsonNode> response) {
