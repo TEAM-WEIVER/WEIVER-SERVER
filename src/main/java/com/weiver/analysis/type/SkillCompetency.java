@@ -49,4 +49,21 @@ public enum SkillCompetency {
     public static int toPercentage(double score) {
         return (int) Math.round(score / MAX_SCORE * 100);
     }
+
+    /**
+     * AI 기준 점수({@code criteria_summary.<키>.score}) 값을 1~5 정수로 읽는다. 4와 4.0처럼 정수값인 숫자만 인정한다.
+     *
+     * <p>4.5 같은 소수, 범위 밖, 숫자가 아닌 값, 그리고 {@code null}은 모두 {@code null}을 돌려준다.
+     * 프로토콜에서 {@code null}은 "근거 부족"이라는 정상 값이므로, {@code null}을 허용할지는 호출부가 정한다.
+     */
+    public static Integer toScore(Object score) {
+        if (!(score instanceof Number number)) {
+            return null;
+        }
+        double value = number.doubleValue();
+        if (value != Math.rint(value) || value < MIN_SCORE || value > MAX_SCORE) {
+            return null;
+        }
+        return (int) Math.rint(value);
+    }
 }

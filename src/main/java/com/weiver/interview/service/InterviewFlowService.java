@@ -8,6 +8,7 @@ import com.weiver.analysis.repository.DetailAnalysisReportRepository;
 import com.weiver.analysis.repository.TechnicalSkillReportRepository;
 import com.weiver.analysis.service.CulturefitAxisService;
 import com.weiver.analysis.type.CulturefitStyle;
+import com.weiver.analysis.type.SkillCompetency;
 import com.weiver.applicant.domain.Applicant;
 import com.weiver.applicant.domain.Resume;
 import com.weiver.applicant.service.ResumeService;
@@ -582,6 +583,42 @@ public class InterviewFlowService {
         }
         if (data.extractedCulturefit() == null || data.extractedCulturefit().isEmpty()) {
             throw new NonRetryableEventException("extracted_culturefit is required");
+        }
+        validateEvaluation(data.evaluation(), data.interviewSessionId());
+    }
+
+    /**
+     * AI 평가(EvidenceReport) 중 서버가 점수 계산에 쓰는 필드만 확인한다(#251). 나머지 형식 검증은 AI가 발행 전에 한다.
+     *
+     * <ul>
+     *   <li>{@code status}가 {@code complete}</li>
+     *   <li>{@code criteria_summary}에 7개 기준({@link SkillCompetency#ASSESSMENT_CRITERIA_KEYS})이 모두 있음</li>
+     *   <li>각 기준의 {@code score}가 null(근거 부족) 또는 1~5 정수</li>
+     * </ul>
+     *
+     * <p>서버가 화면에 함께 읽는 {@code rationale}·{@code evidence_ids}·{@code evidence}는 검증하지 않는다. 없으면 빈 값으로
+     * 읽는다. {@code evaluation_version}도 보지 않는다(#251 결정).
+     *
+     * <p>실패하면 저장하지 않고 재처리 불가로 거부한다. 공통 리스너가 에러 로그를 남기고 DLQ로 보내며, 세션은
+     * {@code REPORT_REQUESTED}에 남는다. 운영자가 멈춘 세션을 바로 찾도록 메시지에 세션 ID를 넣는다.
+     */
+    private void validateEvaluation(Map<String, Object> evaluation, UUID interviewSessionId) {
+        String where = " (interview_session_id=" + interviewSessionId + ")";
+        if (!DetailAnalysisReport.EVALUATION_STATUS_COMPLETE.equals(evaluation.get(DetailAnalysisReport.EVALUATION_STATUS))) {
+            throw new NonRetryableEventException("evaluation.status must be complete" + where);
+        }
+        if (!(evaluation.get(DetailAnalysisReport.CRITERIA_SUMMARY) instanceof Map<?, ?> criteriaSummary)) {
+            throw new NonRetryableEventException("evaluation.criteria_summary is required" + where);
+        }
+        for (String key : SkillCompetency.ASSESSMENT_CRITERIA_KEYS) {
+            if (!(criteriaSummary.get(key) instanceof Map<?, ?> criterion)) {
+                throw new NonRetryableEventException("evaluation.criteria_summary." + key + " is required" + where);
+            }
+            Object score = criterion.get(DetailAnalysisReport.CRITERION_SCORE);
+            if (score != null && SkillCompetency.toScore(score) == null) {
+                throw new NonRetryableEventException(
+                        "evaluation.criteria_summary." + key + ".score must be null or an integer from 1 to 5" + where);
+            }
         }
     }
 

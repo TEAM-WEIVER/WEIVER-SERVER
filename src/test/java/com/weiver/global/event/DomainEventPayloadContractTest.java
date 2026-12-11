@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.SerializationFeature;
 import com.weiver.analysis.domain.DetailAnalysisReport;
 import com.weiver.analysis.event.dto.ApplicantAnalysisCompletedData;
 import com.weiver.analysis.event.dto.ApplicantAnalysisRequestedData;
+import com.weiver.analysis.type.SkillCompetency;
 import com.weiver.applicant.event.dto.ApplicantProfileSyncCompletedData;
 import com.weiver.company.type.DecisionMaking;
 import com.weiver.company.type.OperationStyle;
@@ -30,6 +31,7 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -340,5 +342,51 @@ class DomainEventPayloadContractTest {
                 List.of(new ApplicantAnalysisRequestedData.AwardData(40L, "해커톤 대상", null, LocalDate.parse("2026-05-01"))),
                 portfolio
         );
+    }
+
+    @Test
+    @DisplayName("#251: AI가 보내는 7개 기준 평가 JSON을 읽으면 정수 점수는 Integer, 근거 부족 점수는 null로 남고 서버 읽기와 맞는다")
+    void deserializesSevenCriteriaEvaluation() throws Exception {
+        // given: AI EvidenceReport 발췌(status complete, 7개 기준, score는 int 또는 null, overall_score는 null)
+        String json = """
+                {
+                  "applicant_id":1,
+                  "interview_session_id":"550e8400-e29b-41d4-a716-446655440000",
+                  "applicant_name":"홍길동",
+                  "skill_tags":[],
+                  "user_provided_tags":[],
+                  "evaluation":{
+                    "status":"complete",
+                    "overall_score":null,
+                    "criteria_summary":{
+                      "consistency":{"assessment_status":"scored","score":4},
+                      "logic":{"assessment_status":"scored","score":5},
+                      "adaptability":{"assessment_status":"not_observed","score":null},
+                      "problem_solving":{"assessment_status":"scored","score":3},
+                      "collaboration":{"assessment_status":"insufficient_evidence","score":null},
+                      "learning":{"assessment_status":"scored","score":4},
+                      "technical_accuracy":{"assessment_status":"scored","score":4}
+                    }
+                  },
+                  "extracted_culturefit":{"자기방향":0.72},
+                  "culture_axis":null
+                }
+                """;
+
+        // when
+        InterviewReportCompletedData data = objectMapper.readValue(json, InterviewReportCompletedData.class);
+
+        // then: 점수 타입이 수신 검증(SkillCompetency.toScore)과 읽기에 맞는다
+        Map<?, ?> criteria = (Map<?, ?>) data.evaluation().get(DetailAnalysisReport.CRITERIA_SUMMARY);
+        assertThat(criteria.keySet().stream().map(String::valueOf).toList())
+                .containsExactlyInAnyOrderElementsOf(SkillCompetency.ASSESSMENT_CRITERIA_KEYS);
+        assertThat(((Map<?, ?>) criteria.get("logic")).get(DetailAnalysisReport.CRITERION_SCORE)).isInstanceOf(Integer.class);
+        assertThat(((Map<?, ?>) criteria.get("adaptability")).get(DetailAnalysisReport.CRITERION_SCORE)).isNull();
+
+        DetailAnalysisReport saved = DetailAnalysisReport.builder()
+                .skillAnalysis(new LinkedHashMap<>(data.evaluation())).build();
+        // 5개 점수 4, 5, 3, 4, 4 → 평균 4.0 → 80
+        assertThat(saved.getOverallScorePercentage()).isEqualTo(80);
+        assertThat(saved.getCriterionScore("collaboration")).isNull();
     }
 }

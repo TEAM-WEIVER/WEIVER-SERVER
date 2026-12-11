@@ -22,6 +22,20 @@ import java.util.Set;
 @Table(name = "detail_analysis_reports")
 public class DetailAnalysisReport extends BaseTimeEntity {
 
+    // skill_analysis(AI EvidenceReport) jsonb의 키. 평가 형식이 바뀌면 여기만 고친다. 수신 검증(InterviewFlowService)도 같은 키를 쓴다.
+    /** 평가 완료 상태({@code complete} / {@code partial} / {@code failed}). */
+    public static final String EVALUATION_STATUS = "status";
+    public static final String EVALUATION_STATUS_COMPLETE = "complete";
+    /** 기준별 평가. 키는 {@link SkillCompetency#ASSESSMENT_CRITERIA_KEYS}다. */
+    public static final String CRITERIA_SUMMARY = "criteria_summary";
+    public static final String CRITERION_SCORE = "score";
+    public static final String CRITERION_RATIONALE = "rationale";
+    public static final String CRITERION_EVIDENCE_IDS = "evidence_ids";
+    /** 근거 목록. 각 항목의 키는 {@code id}, {@code question_code}다. */
+    public static final String EVIDENCE = "evidence";
+    public static final String EVIDENCE_ID = "id";
+    public static final String EVIDENCE_QUESTION_CODE = "question_code";
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     @Column(name = "report_id")
@@ -76,22 +90,17 @@ public class DetailAnalysisReport extends BaseTimeEntity {
      *
      * <p>AI는 근거가 부족한 기준({@code assessment_status}가 {@code scored}가 아님)에 점수를 주지 않는다.
      * 값이 없거나, 정수가 아니거나(소수 포함), 1~5를 벗어나면 null이다. AI는 정수만 보낸다.
+     * #251부터 수신 시점에 점수 형식을 검증하므로, 이 null 처리는 #251 이전 저장분을 위한 방어다.
      */
     public Integer getCriterionScore(String criterionKey) {
         Map<String, Object> criterion = criterion(criterionKey);
-        if (criterion == null || !(criterion.get("score") instanceof Number score)) {
-            return null;
-        }
-        double value = score.doubleValue();
-        boolean integral = value == Math.rint(value);
-        return integral && value >= SkillCompetency.MIN_SCORE && value <= SkillCompetency.MAX_SCORE
-                ? (int) value : null;
+        return criterion == null ? null : SkillCompetency.toScore(criterion.get(CRITERION_SCORE));
     }
 
     /** 기준별 평가 이유({@code criteria_summary.<키>.rationale}). 없거나 비어 있으면 null이다. */
     public String getCriterionRationale(String criterionKey) {
         Map<String, Object> criterion = criterion(criterionKey);
-        if (criterion == null || !(criterion.get("rationale") instanceof String rationale) || rationale.isBlank()) {
+        if (criterion == null || !(criterion.get(CRITERION_RATIONALE) instanceof String rationale) || rationale.isBlank()) {
             return null;
         }
         return rationale;
@@ -110,16 +119,16 @@ public class DetailAnalysisReport extends BaseTimeEntity {
      */
     public List<String> getEvidenceQuestionCodes(String criterionKey) {
         Map<String, Object> criterion = criterion(criterionKey);
-        if (criterion == null || !(criterion.get("evidence_ids") instanceof List<?> evidenceIds)
-                || !(skillAnalysis.get("evidence") instanceof List<?> evidence)) {
+        if (criterion == null || !(criterion.get(CRITERION_EVIDENCE_IDS) instanceof List<?> evidenceIds)
+                || !(skillAnalysis.get(EVIDENCE) instanceof List<?> evidence)) {
             return List.of();
         }
 
         Set<String> questionCodes = new LinkedHashSet<>();
         for (Object item : evidence) {
             if (item instanceof Map<?, ?> record
-                    && evidenceIds.contains(record.get("id"))
-                    && record.get("question_code") instanceof String questionCode) {
+                    && evidenceIds.contains(record.get(EVIDENCE_ID))
+                    && record.get(EVIDENCE_QUESTION_CODE) instanceof String questionCode) {
                 questionCodes.add(questionCode);
             }
         }
@@ -127,7 +136,7 @@ public class DetailAnalysisReport extends BaseTimeEntity {
     }
 
     private Map<String, Object> criterion(String criterionKey) {
-        if (skillAnalysis == null || !(skillAnalysis.get("criteria_summary") instanceof Map<?, ?> summary)) {
+        if (skillAnalysis == null || !(skillAnalysis.get(CRITERIA_SUMMARY) instanceof Map<?, ?> summary)) {
             return null;
         }
         return asMap(summary.get(criterionKey));
