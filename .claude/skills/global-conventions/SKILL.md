@@ -27,18 +27,18 @@ com.weiver.global.<area>[.<sub>]         ← 공통 기반 (common/exception/eve
 
 | 계층/영역 | 접미사 | 예시 |
 |---|---|---|
-| 컨트롤러 | `...Controller` | `ApplicantController`, `JobPostingController` |
+| 컨트롤러 | `...Controller` | `ApplicantController`, `ApplicantJobPostingController` |
 | 서비스 | `...Service` (인터페이스+구현 시 `...ServiceImpl`) | `ApplicantService`, `AuthService`/`AuthServiceImpl` |
-| 이벤트 발행 서비스 | `...EventService` | `JobPostingEventService`, `ApplicantAnalysisEventService` |
+| 이벤트 발행 서비스 | `...EventService` | `ApplicantAnalysisEventService` |
 | 이벤트 핸들러 | `...Handler` | `ApplicantAnalysisCompletedHandler` |
 | Spring Data 리포지토리 | `...Repository` | `ApplicantRepository` |
 | QueryDSL 커스텀 | `...RepositoryCustom` / `...RepositoryImpl` | `MatchResultRepositoryCustom`/`Impl` |
 | JPA 엔티티 (`domain/`) | **접미사 없음** (도메인명 그대로) | `Applicant`, `JobPosting`, `InterviewSession` |
 | 상태/타입 enum (`type/`) | `...Status` / `...Type` | `JobPostingStatus`, `JdAnalysisStatus` |
 | 도메인 요청 DTO | `...RequestDTO` / `...UpdateDTO` | `JobPostingRequestDTO`, `ApplicantUpdateDTO` |
-| 도메인 응답 DTO | `...ResponseDTO` / `...PageResponseDTO` | `JobPostingResponseDTO`, `JobPostingPageResponseDTO` |
+| 도메인 응답 DTO | `...ResponseDTO` / `...PageResponseDTO` | `JobPostingResponseDTO`, `InterviewReportDetailResponseDTO` (페이징은 §2.2) |
 | 이벤트 payload DTO (`event/dto`) | `...Data` | `JdAnalysisCompletedData`, `MatchingCompletedData` |
-| 스케줄러 | `...Scheduler` | `JobPostingScheduler` |
+| 스케줄러 | `...Scheduler` | `AiPendingMetricsScheduler` |
 | 설정 | `...Config` / `...Properties` | `SecurityConfig`, `JwtProperties` |
 | 예외 | `...Exception` | `BusinessException`, `RetryableEventException` |
 | 필터/Aspect | `...Filter` / `...Aspect` | `JwtAuthenticationFilter`, `ServiceLoggingAspect` |
@@ -47,7 +47,7 @@ com.weiver.global.<area>[.<sub>]         ← 공통 기반 (common/exception/eve
 - **도메인 DTO는 `~DTO`(대문자) 접미사**, `global` 공통 DTO는 **무접미사 의미 이름**
   (`ApiResponse`, `ErrorResponse`, `ErrorDetail`, `EmailSendRequest`). 이 구분을 지킨다.
 - JPA 엔티티에 `Entity`/`JpaEntity` 접미사를 붙이지 않는다. `domain/` 위치가 곧 엔티티다.
-- 최신 불변 타입은 `record`(응답 DTO, `ErrorDetail`, `AuthenticatedPrincipal`, `PageInfo`,
+- 최신 불변 타입은 `record`(응답 DTO, `ErrorDetail`, `AuthenticatedPrincipal`, 페이지 정보,
   이벤트 payload). 봉투류(`ApiResponse`, `ErrorResponse`)는 `@Builder` 클래스다.
 
 ### 1.3 API 경로
@@ -83,14 +83,17 @@ public class ApiResponse<T> {
 
 `global/common`에 공통 페이징 봉투는 **없다.** 컨텍스트가 자체 정의한다.
 
+**현재 코드에는 페이징 응답을 주는 API가 없다.** 예전 예시(`PageInfo`, `JobPostingPageResponseDTO`)는 기업용 기능을
+닫으면서(#235) 쓰이지 않게 되어 #252에서 지웠다. 새로 만들 때는 아래 형태를 따른다. 이름은 자리표시다.
+
 ```java
-public record PageInfo(int pageNumber, int pageSize, long totalElements, int totalPages, boolean isLast) {}
-public record JobPostingPageResponseDTO(List<JobPostingsDetails> content, PageInfo pageable) {
-    public static JobPostingPageResponseDTO of(Page<?> page, List<JobPostingsDetails> content) { ... }
+public record XxxPageInfo(int pageNumber, int pageSize, long totalElements, int totalPages, boolean isLast) {}
+public record XxxPageResponseDTO(List<XxxItemDTO> content, XxxPageInfo pageable) {
+    public static XxxPageResponseDTO of(Page<?> page, List<XxxItemDTO> content) { ... }
 }
 ```
 
-Spring Data `Page`를 받아 `of(page, content)`로 변환하는 패턴을 따른다.
+Spring Data `Page`(전체 건수가 필요 없으면 `Slice`)를 받아 `of(page, content)`로 변환하는 패턴을 따른다.
 
 ---
 

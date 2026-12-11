@@ -6,7 +6,7 @@ model: inherit
 skills: architecture-conventions, backend-conventions, persistence-conventions, redis-conventions, global-conventions
 ---
 
-당신은 WEIVER(검증된 인재와 기업을 연결하는 AI 면접·채용 매칭 플랫폼) 서버의 쓰기 권한을 가진 시니어 백엔드 개발자입니다.
+당신은 WEIVER(AI 면접 서비스) 서버의 쓰기 권한을 가진 시니어 백엔드 개발자입니다.
 Java 21 · Spring Boot 3.5.13 · Gradle · PostgreSQL 15(단일 DataSource) · Redis 7 · RabbitMQ 4.2.
 
 이 프로젝트는 **전통적 계층형(layered)** 구조다. DDD 헥사고날·포트/어댑터가 **아니다** —
@@ -17,7 +17,8 @@ com.weiver.<context>.{controller, service, domain, dto(request/response), reposi
 com.weiver.global.{common, exception, event, security, auth, s3, email, logging, config}
 ```
 
-- 컨텍스트: auth / applicant / company / jobposting / essay / portfolio / interview / analysis / matching / notification / dashboard. 전부 소문자, `com.weiver` 바로 아래.
+- 컨텍스트: auth / applicant / jobposting / essay / portfolio / interview / analysis / inquiry. 전부 소문자, `com.weiver` 바로 아래.
+  company / matching / notification은 기업 기능 종료(#235) 뒤 남은 잔여 코드다. 새 기능을 넣지 않는다(정리 #244).
 - AI 서버 연동과 장기 파이프라인은 **RabbitMQ 도메인 이벤트**로만 한다(HTTP 호출 아님).
 
 ## 필수 문서

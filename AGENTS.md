@@ -5,10 +5,10 @@
 
 ## 프로젝트 개요
 
-WEIVER는 **"검증된 인재와 기업을 연결하는"** AI 면접·채용 매칭 플랫폼의 백엔드 서버다.
-구직자 프로필·자기소개서·포트폴리오를 AI로 분석하고, 채용 공고(JD)를 분석해 기업↔구직자를
-매칭하며, AI 면접(WebSocket)을 진행한다. AI 처리는 별도 AI 서버가 담당하고 Spring 서버와는
-**RabbitMQ 이벤트**로만 연동한다.
+WEIVER는 **AI 면접 서비스**의 백엔드 서버다.
+구직자 프로필·자기소개서·포트폴리오를 AI로 분석하고, 구직자가 등록한 지원 공고 기준으로 AI 면접(WebSocket)을
+진행해 역량 리포트를 만든다. 기업 회원 기능(공고 관리·매칭·대시보드)은 #235에서 종료했다. AI 처리는 별도
+AI 서버가 담당하고 Spring 서버와는 **RabbitMQ 이벤트**로만 연동한다.
 
 Backend-only Spring Boot API 서버. **Java 21 · Spring Boot 3.5.13 · Gradle(Wrapper)**.
 
@@ -34,8 +34,8 @@ com.weiver.global.<area>         컨텍스트에 속하지 않는 공통 기반
            / security(JWT,principal,websocket) / auth / s3 / email / logging / config
 ```
 
-- 컨텍스트: `auth`, `applicant`, `company`, `jobposting`, `essay`, `portfolio`, `interview`,
-  `analysis`, `matching`, `notification`, `dashboard`.
+- 컨텍스트: `auth`, `applicant`, `jobposting`, `essay`, `portfolio`, `interview`, `analysis`, `inquiry`.
+  `company`·`matching`·`notification`은 기업 기능 종료(#235) 뒤 남은 엔티티·결과 수신 코드다. 새 기능을 넣지 않는다(정리 #244).
 - 패키지는 **전부 소문자**이며 `com.weiver` 바로 아래에 컨텍스트가 온다(`com.weiver.domain.*` 묶음 없음).
 - 의존 방향: `controller → service → repository → domain`. `@Transactional`은 **서비스 계층에만** 붙인다.
 - 컨텍스트 간 통신은 두 갈래다 — **동기**(다른 컨텍스트의 service/repository 직접 주입, 느슨한 격리)와
