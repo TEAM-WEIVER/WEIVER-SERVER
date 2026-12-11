@@ -129,6 +129,23 @@ class WebSocketAuthChannelInterceptorTest {
         assertThat(accessor.getUser()).isNull();
     }
 
+    @Test
+    @DisplayName("탈퇴·비밀번호 변경으로 토큰 버전이 올라간 뒤 그 전 Access Token으로 CONNECT하면 AccessDeniedException이 발생한다(#249)")
+    void connect_WithAccessTokenIssuedBeforeVersionIncrease_Denied() {
+        // given: 버전 0으로 발급한 토큰, 현재 버전은 1
+        String accessToken = jwtTokenProvider.createAccessToken(PUBLIC_ID, ROLE, TOKEN_VERSION);
+        StompHeaderAccessor accessor = connectAccessor("Authorization", "Bearer " + accessToken);
+        Message<byte[]> message = MessageBuilder.createMessage(new byte[0], accessor.getMessageHeaders());
+        when(blacklistTokenRepository.exists(accessToken)).thenReturn(false);
+        when(tokenVersionRepository.getCurrentVersion(PUBLIC_ID, ROLE)).thenReturn(TOKEN_VERSION + 1);
+
+        // when & then: 이미 연결된 세션의 SEND는 이 검사를 거치지 않는다(#254)
+        assertThatThrownBy(() -> interceptor.preSend(message, channel))
+                .isInstanceOf(AccessDeniedException.class)
+                .hasMessage("Invalid WebSocket access token version");
+        assertThat(accessor.getUser()).isNull();
+    }
+
     @DisplayName("기발급 기업 principal을 가진 기존 STOMP 연결은 SEND·SUBSCRIBE에서 차단한다")
     @ParameterizedTest
     @EnumSource(value = StompCommand.class, names = {"SEND", "SUBSCRIBE"})

@@ -1,5 +1,6 @@
 package com.weiver.global.security.jwt;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.weiver.global.common.UserRole;
 import com.weiver.global.exception.ErrorCode;
 import com.weiver.global.security.handler.SecurityErrorResponseWriter;
@@ -175,6 +176,57 @@ public class JwtAuthenticationFilterTest {
                     .expiration(new Date(now.getTime() + ACCESS_TOKEN_EXPIRATION))
                     .signWith(secretKey)
                     .compact();
+        }
+    }
+
+    @Nested
+    @DisplayName("토큰 버전 무효화 (Issue #249)")
+    class TokenVersionInvalidationTest {
+
+        private static final String SECRET = "test-secret-key-for-jwt-token-provider-unit-test-1234567890";
+        private static final long ACCESS_TOKEN_EXPIRATION = 1000L * 60 * 10;
+        private static final long REFRESH_TOKEN_EXPIRATION = 1000L * 60 * 60 * 24 * 14;
+        private static final String PUBLIC_ID = "uuid-applicant-249";
+        private static final UserRole ROLE = UserRole.APPLICANT;
+
+        private final JwtTokenProvider realJwtTokenProvider = new JwtTokenProvider(
+                new JwtProperties(SECRET, ACCESS_TOKEN_EXPIRATION, REFRESH_TOKEN_EXPIRATION));
+        private final BlacklistTokenRepository blacklistRepository = mock(BlacklistTokenRepository.class);
+        private final TokenVersionRepository versionRepository = mock(TokenVersionRepository.class);
+        private final ObjectMapper objectMapper = new ObjectMapper();
+        // 응답 상태와 본문까지 확인하려고 실제 writer를 쓴다
+        private final JwtAuthenticationFilter filter = new JwtAuthenticationFilter(
+                realJwtTokenProvider, blacklistRepository, versionRepository, new BearerTokenResolver(),
+                new SecurityErrorResponseWriter(objectMapper));
+
+        @AfterEach
+        void tearDown() {
+            SecurityContextHolder.clearContext();
+        }
+
+        @Test
+        @DisplayName("탈퇴·비밀번호 변경으로 토큰 버전이 올라가면, 그 전에 발급한 Access Token은 401 INVALID_TOKEN으로 거부된다")
+        void accessTokenIssuedBeforeVersionIncrease_Rejected() throws Exception {
+            // given: 버전 0으로 발급한 토큰, 탈퇴 처리로 현재 버전은 1
+            String accessToken = realJwtTokenProvider.createAccessToken(PUBLIC_ID, ROLE, 0L);
+            MockHttpServletRequest request = new MockHttpServletRequest();
+            request.setRequestURI("/api/interviews/session-id");
+            request.addHeader("Authorization", "Bearer " + accessToken);
+            MockHttpServletResponse response = new MockHttpServletResponse();
+            MockFilterChain filterChain = new MockFilterChain();
+
+            when(blacklistRepository.exists(accessToken)).thenReturn(false);
+            when(versionRepository.getCurrentVersion(PUBLIC_ID, ROLE)).thenReturn(1L);
+
+            // when
+            filter.doFilter(request, response, filterChain);
+
+            // then: 401 INVALID_TOKEN을 쓰고, 인증을 설정하지 않으며 다음 필터로 넘기지 않는다
+            assertThat(response.getStatus()).isEqualTo(401);
+            assertThat(objectMapper.readTree(response.getContentAsString()).path("errorCode").asText())
+                    .isEqualTo(ErrorCode.INVALID_TOKEN.name());
+            assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+            assertThat(filterChain.getRequest()).isNull();
         }
     }
 }

@@ -42,6 +42,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -59,7 +60,9 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -736,7 +739,7 @@ public class ApplicantAuthServiceTest {
     }
 
     @Test
-    @DisplayName("회원탈퇴 성공 시 RefreshToken 삭제 후 Applicant를 soft-delete 처리한다.")
+    @DisplayName("회원탈퇴 성공 시 Applicant를 soft-delete한 뒤, RefreshToken을 지우고 토큰 버전을 올려 기존 액세스 토큰을 무효화한다(#249)")
     public void withdraw_success() {
         // given
         String publicId = "uuid-applicant-5";
@@ -750,14 +753,43 @@ public class ApplicantAuthServiceTest {
         ReflectionTestUtils.setField(applicant, "applicantId", 5L);
 
         when(applicantRepository.findByPublicIdAndDeletedFalseForUpdate(publicId)).thenReturn(Optional.of(applicant));
+        // 세션 무효화는 엔티티 탈퇴 처리 뒤에 일어난다
+        doAnswer(invocation -> {
+            assertThat(applicant.isDeleted()).isTrue();
+            return null;
+        }).when(refreshTokenRepository).deleteByPublicId(publicId, UserRole.APPLICANT);
 
         // when
         applicantAuthService.withdraw(publicId);
 
-        // then
-        verify(refreshTokenRepository).deleteByPublicId(publicId, UserRole.APPLICANT);
+        // then: 리프레시 토큰 삭제 → 토큰 버전 증가 순서다(재발급과 겹칠 때의 틈을 막는 순서)
+        InOrder sessionOrder = inOrder(refreshTokenRepository, tokenVersionRepository);
+        sessionOrder.verify(refreshTokenRepository).deleteByPublicId(publicId, UserRole.APPLICANT);
+        sessionOrder.verify(tokenVersionRepository).increaseVersion(publicId, UserRole.APPLICANT);
         assertThat(applicant.isDeleted()).isTrue();
         assertThat(applicant.getDeletedAt()).isNotNull();
+    }
+
+    @Test
+    @DisplayName("탈퇴 중 Redis 세션 무효화가 실패하면 예외가 그대로 나가 탈퇴 트랜잭션이 롤백되고, 토큰 버전은 올리지 않는다(#249)")
+    public void withdraw_sessionInvalidationFails_propagatesException() {
+        // given
+        String publicId = "uuid-applicant-6";
+        Applicant applicant = Applicant.builder()
+                .email("redis-fail@test.com")
+                .role(UserRole.APPLICANT)
+                .publicId(publicId)
+                .status(ApplicantStatus.ACTIVE)
+                .build();
+        ReflectionTestUtils.setField(applicant, "applicantId", 6L);
+        when(applicantRepository.findByPublicIdAndDeletedFalseForUpdate(publicId)).thenReturn(Optional.of(applicant));
+        doThrow(new IllegalStateException("redis down"))
+                .when(refreshTokenRepository).deleteByPublicId(publicId, UserRole.APPLICANT);
+
+        // when & then: 런타임 예외라 @Transactional이 롤백한다
+        assertThatThrownBy(() -> applicantAuthService.withdraw(publicId))
+                .isInstanceOf(IllegalStateException.class);
+        verify(tokenVersionRepository, never()).increaseVersion(anyString(), any(UserRole.class));
     }
 
     @Test
@@ -770,14 +802,17 @@ public class ApplicantAuthServiceTest {
         // when & then
         assertThatThrownBy(() -> applicantAuthService.withdraw(publicId))
                 .isInstanceOf(BusinessException.class)
-                .hasMessage(ErrorCode.APPLICANT_NOT_FOUND.defaultMessage);
+                .extracting("code")
+                .isEqualTo(ErrorCode.APPLICANT_NOT_FOUND);
 
         verify(refreshTokenRepository, never()).deleteByPublicId(anyString(), any(UserRole.class));
+        verify(tokenVersionRepository, never()).increaseVersion(anyString(), any(UserRole.class));
     }
 
     @Test
     @DisplayName("카카오 연결 회원은 기존 탈퇴 경로에서 계정과 세션을 변경하지 않는다")
     void withdraw_linkedKakaoAccount_leavesAccountAndSessionUnchanged() {
+        // given
         String publicId = "uuid-kakao-applicant";
         Applicant applicant = Applicant.builder()
                 .publicId(publicId)
@@ -789,6 +824,7 @@ public class ApplicantAuthServiceTest {
                 .willReturn(Optional.of(applicant));
         given(applicantKakaoAccountRepository.existsByApplicant_ApplicantId(7L)).willReturn(true);
 
+        // when & then
         assertThatThrownBy(() -> applicantAuthService.withdraw(publicId))
                 .isInstanceOf(BusinessException.class)
                 .extracting("code")
@@ -796,7 +832,7 @@ public class ApplicantAuthServiceTest {
 
         assertThat(applicant.isDeleted()).isFalse();
         assertThat(applicant.getStatus()).isEqualTo(ApplicantStatus.ACTIVE);
-        verifyNoInteractions(refreshTokenRepository);
+        verifyNoInteractions(refreshTokenRepository, tokenVersionRepository);
     }
 
     @Test

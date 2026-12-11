@@ -154,6 +154,7 @@ public class ApplicantAuthController {
             summary = "회원 탈퇴",
             description = "현재 로그인한 구직자 계정을 탈퇴 처리합니다.<br>" +
                     "탈퇴 성공 시 저장된 Refresh Token을 삭제하고 Refresh Token Cookie를 즉시 만료시킵니다.<br>" +
+                    "기존 Access Token도 다음 요청부터 401 `INVALID_TOKEN`으로 거부됩니다.<br>" +
                     "Authorization Header에 Bearer Access Token이 필요합니다."
     )
     @SecurityRequirement(name = "bearerAuth")

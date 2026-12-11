@@ -257,9 +257,17 @@ public class ApplicantAuthService {
         invalidateSessions(applicant);
     }
 
+    /**
+     * 기존 세션을 모두 끊는다. 리프레시 토큰을 먼저 지우고 그다음 토큰 버전을 올린다(#249).
+     *
+     * <p>순서가 반대면 토큰 재발급({@code AuthServiceImpl.reissueToken})과 겹칠 때 틈이 생긴다. 재발급이 올라간
+     * 버전을 읽은 뒤, 아직 지워지지 않은 리프레시 토큰으로 회전에 성공하면 새 버전의 액세스 토큰이 발급된다.
+     * 이 순서에서는 재발급이 삭제 전에 버전을 읽으면 옛 버전 토큰이 나와 곧 무효가 되고, 삭제 뒤에
+     * 회전하면 {@code NOT_FOUND}가 된다.
+     */
     void invalidateSessions(Applicant applicant) {
-        tokenVersionRepository.increaseVersion(applicant.getPublicId(), applicant.getRole());
         refreshTokenRepository.deleteByPublicId(applicant.getPublicId(), applicant.getRole());
+        tokenVersionRepository.increaseVersion(applicant.getPublicId(), applicant.getRole());
     }
 
     /**
@@ -463,12 +471,15 @@ public class ApplicantAuthService {
             throw new BusinessException(ErrorCode.KAKAO_WITHDRAWAL_UNAVAILABLE);
         }
 
-        refreshTokenRepository.deleteByPublicId(
-                applicant.getPublicId(),
-                applicant.getRole()
-        );
-
         applicant.withdraw();
+
+        // 탈퇴 직후 남은 액세스 토큰도 막는다(#249). 토큰 버전을 올리면 JwtAuthenticationFilter가 기존
+        // 액세스 토큰을 다음 HTTP 요청부터 INVALID_TOKEN(401)으로 거부한다. 리프레시 토큰도 함께 지운다.
+        // - 검증을 통과한 뒤에만 호출한다. Redis 예외가 나면 이 트랜잭션도 롤백돼 탈퇴가 일어나지 않는다.
+        // - Redis 반영 뒤 DB 커밋이 실패하면 "로그아웃만 된" 상태가 남는다. 보안 쪽으로 안전한 실패라 감수한다.
+        //   커밋 뒤 실행(afterCommit)으로 바꾸면 반대로 "탈퇴했는데 토큰이 살아 있는" 상태가 생길 수 있다.
+        // - 이미 연결된 STOMP 세션은 CONNECT 때만 버전을 검사하므로 이 무효화로 끊기지 않는다(#254).
+        invalidateSessions(applicant);
     }
 
     void validatePasswordConfirm(String password, String passwordConfirm) {
