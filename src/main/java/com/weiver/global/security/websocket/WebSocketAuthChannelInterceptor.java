@@ -10,6 +10,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpHeaders;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageChannel;
+import org.springframework.messaging.simp.SimpMessageType;
 import org.springframework.messaging.simp.stomp.StompCommand;
 import org.springframework.messaging.simp.stomp.StompHeaderAccessor;
 import org.springframework.messaging.support.ChannelInterceptor;
@@ -20,12 +21,15 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
+import java.util.Map;
 
 @Component
 @RequiredArgsConstructor
 public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
 
     private static final String ACCESS_TOKEN_HEADER = "access_token";
+    // CONNECT 때 검증한 토큰 버전. 메시지 전송·구독마다 현재 버전과 다시 비교한다.
+    private static final String CONNECTED_TOKEN_VERSION_ATTRIBUTE = "connectedTokenVersion";
 
     private final JwtTokenProvider jwtTokenProvider;
     private final BlacklistTokenRepository blacklistTokenRepository;
@@ -38,14 +42,21 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
         if (accessor == null) {
             return message;
         }
-        StompCommand command = accessor.getCommand();
-        if ((command == StompCommand.SEND || command == StompCommand.SUBSCRIBE)
-                && accessor.getUser() instanceof UsernamePasswordAuthenticationToken authentication
-                && authentication.getPrincipal() instanceof AuthenticatedPrincipal principal
-                && principal.role() != UserRole.APPLICANT) {
-            throw new AccessDeniedException("WebSocket applicant role is required");
+        // STOMP 명령이 아니라 메시지 타입으로 나눈다. 클라이언트가 SEND 대신 MESSAGE 프레임을 보내도
+        // 타입은 똑같이 MESSAGE라 @MessageMapping까지 가기 때문이다.
+        SimpMessageType messageType = accessor.getMessageType();
+        if (messageType == SimpMessageType.MESSAGE || messageType == SimpMessageType.SUBSCRIBE) {
+            if (!(accessor.getUser() instanceof UsernamePasswordAuthenticationToken authentication
+                    && authentication.getPrincipal() instanceof AuthenticatedPrincipal principal)) {
+                throw new AccessDeniedException("WebSocket authentication is required");
+            }
+            if (principal.role() != UserRole.APPLICANT) {
+                throw new AccessDeniedException("WebSocket applicant role is required");
+            }
+            validateConnectedTokenVersion(accessor, principal);
+            return message;
         }
-        if (command != StompCommand.CONNECT) {
+        if (accessor.getCommand() != StompCommand.CONNECT) {
             return message;
         }
 
@@ -72,6 +83,12 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
             throw new AccessDeniedException("Invalid WebSocket access token version");
         }
 
+        Map<String, Object> sessionAttributes = accessor.getSessionAttributes();
+        if (sessionAttributes == null) {
+            throw new AccessDeniedException("WebSocket session attributes are required");
+        }
+        sessionAttributes.put(CONNECTED_TOKEN_VERSION_ATTRIBUTE, tokenVersion);
+
         AuthenticatedPrincipal principal = new AuthenticatedPrincipal(publicId, userRole);
         UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(
                 principal,
@@ -81,6 +98,24 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
 
         accessor.setUser(authentication);
         return message;
+    }
+
+    /**
+     * 연결한 뒤 탈퇴·비밀번호 변경 등으로 토큰 버전이 오르면 메시지 전송(SEND·MESSAGE)과 SUBSCRIBE를 거부한다(#254).
+     * HTTP의 {@code JwtAuthenticationFilter}가 요청마다 버전을 비교하는 것과 같은 규칙이다.
+     * 여기서 예외가 나면 Spring이 클라이언트에 ERROR 프레임을 보내고 연결을 닫는다.
+     */
+    private void validateConnectedTokenVersion(StompHeaderAccessor accessor, AuthenticatedPrincipal principal) {
+        Map<String, Object> sessionAttributes = accessor.getSessionAttributes();
+        Object connectedTokenVersion = sessionAttributes == null
+                ? null
+                : sessionAttributes.get(CONNECTED_TOKEN_VERSION_ATTRIBUTE);
+        if (!(connectedTokenVersion instanceof Long version)) {
+            throw new AccessDeniedException("WebSocket session token version is missing");
+        }
+        if (version != tokenVersionRepository.getCurrentVersion(principal.publicId(), principal.role())) {
+            throw new AccessDeniedException("Invalid WebSocket access token version");
+        }
     }
 
     private String resolveAccessToken(StompHeaderAccessor accessor) {

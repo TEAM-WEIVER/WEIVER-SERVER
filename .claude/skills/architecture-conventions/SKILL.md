@@ -330,7 +330,7 @@ public class ApplicantAnalysisCompletedHandler implements DomainEventHandler {
 - 능동 푸시는 `SimpMessagingTemplate.convertAndSendToUser(publicId, "/queue/interviews", ...)`,
   역시 커밋 후 전송.
 - WebSocket 인증은 `global/security/websocket/WebSocketAuthChannelInterceptor`(STOMP CONNECT 시
-  토큰 검증) → global-conventions §4.
+  토큰 검증, 메시지 전송·SUBSCRIBE마다 토큰 버전 재검사) → global-conventions §4.
 
 ---
 

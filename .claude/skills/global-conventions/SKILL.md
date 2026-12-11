@@ -200,6 +200,9 @@ public class BusinessException extends RuntimeException {
   화이트리스트는 `config/WhiteListConfig`(정적 메서드)로 분리한다 — **새 permitAll 경로는 여기에 추가**한다.
 - **WebSocket 인증**(`websocket/WebSocketAuthChannelInterceptor`): STOMP `CONNECT` 시 `Authorization`
   Bearer 또는 `access_token` 네이티브 헤더에서 토큰을 뽑아 검증하고 `accessor.setUser(principal)`.
+  이때 검증한 `tokenVersion`을 세션 속성에 남기고, 메시지 전송(`SEND`·`MESSAGE` 프레임)과 `SUBSCRIBE`마다
+  현재 버전과 다시 비교해 다르면 거부한다(#254). STOMP 명령이 아니라 메시지 타입으로 검사하며, CONNECT로
+  인증하지 않은 연결의 전송·구독도 거부한다. 거부되면 Spring이 ERROR 프레임을 보내고 연결을 닫는다.
 
 > ⚠️ GET/OPTIONS 외 메서드나 새 공개 경로를 추가하면 `SecurityConfig`·`CorsConfig`·`WhiteListConfig`를
 > 함께 검토한다. CORS allowedOrigins/allowCredentials는 `CorsConfig`에 있다.
