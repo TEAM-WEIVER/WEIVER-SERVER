@@ -213,7 +213,8 @@ class PostingInterviewFlowIntegrationTest {
             ApplicantAuthController.class, AuthController.class, ApplicantAuthService.class, AuthServiceImpl.class,
             LoginAttemptRepository.class, ApplicantVerificationCodeGenerator.class, GlobalExceptionHandler.class,
             InterviewWebSocketController.class, InterviewController.class, PostingInterviewController.class,
-            InterviewFlowService.class, InterviewHistoryService.class, InterviewQuestionVoiceService.class, SpeechTtsExecutor.class,
+            InterviewFlowService.class, InterviewHistoryService.class, InterviewReportService.class,
+            InterviewQuestionVoiceService.class, SpeechTtsExecutor.class,
             ResumeService.class, ResumeItemService.class, ApplicantProvider.class, ApplicantJobPostingService.class,
             ApplicantJobPostingEssayService.class, ApplicationPortfolioService.class, ApplicantAnalysisSubmissionService.class,
             ApplicantAnalysisSnapshotService.class, CulturefitAxisService.class, AiRoundtripMetrics.class,
@@ -416,7 +417,8 @@ class PostingInterviewFlowIntegrationTest {
                 assertThat(frame(frames, "INTERVIEW_FINISHED").path("interview_session_id").asText()).isEqualTo(sessionId.toString());
             }
 
-            Map<UUID, Integer> scores = Map.of(a1, 71, a2, 82, b1, 93);
+            // 세션마다 다른 기준 점수(AI 평가 형식 criteria_summary.logic.score)로 리포트를 구분한다
+            Map<UUID, Integer> scores = Map.of(a1, 3, a2, 4, b1, 5);
             for (UUID sessionId : List.of(a1, a2, b1)) {
                 var analysis = http.exchange("/api/interviews/" + sessionId + "/analysis", HttpMethod.POST,
                         new HttpEntity<>(applicantHeaders), JsonNode.class);
@@ -429,11 +431,13 @@ class PostingInterviewFlowIntegrationTest {
                         new InterviewTranscriptSavedData(applicantId, sessionId, true));
                 reply(nextRequest(EventType.INTERVIEW_REPORT_REQUESTED, sessionId), EventType.INTERVIEW_REPORT_COMPLETED,
                         new InterviewReportCompletedData(applicantId, sessionId, "홍길동",
-                                List.of("Spring"), List.of(), Map.of("overall_score", scores.get(sessionId)), CULTUREFIT, null));
+                                List.of("Spring"), List.of(),
+                                Map.of("criteria_summary", Map.of("logic", Map.of("score", scores.get(sessionId)))),
+                                CULTUREFIT, null));
                 await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
                         assertThat(history.getDetail(ownerId, sessionId).status()).isEqualTo("REPORT_COMPLETED"));
                 assertThat(get(applicantHeaders, "/api/interviews/" + sessionId)
-                        .at("/report/skill_analysis/overall_score").asInt()).isEqualTo(scores.get(sessionId));
+                        .at("/report/skill_analysis/criteria_summary/logic/score").asInt()).isEqualTo(scores.get(sessionId));
             }
             // 제출 뒤에도 같은 공고(A)·다른 공고(B)에서 새 면접을 바로 시작할 수 있고, 세션은 그 공고에 연결된다(#241)
             UUID a3 = start(websocket, frames, postingA);
@@ -448,7 +452,8 @@ class PostingInterviewFlowIntegrationTest {
                 InterviewSessionDetailResponseDTO detail = history.getDetail(ownerId, sessionId);
                 assertThat(detail.status()).isEqualTo("REPORT_COMPLETED");
                 assertThat(detail.report()).isNotNull();
-                assertThat(((Number) detail.report().skillAnalysis().get("overall_score")).intValue())
+                Map<?, ?> criteriaSummary = (Map<?, ?>) detail.report().skillAnalysis().get("criteria_summary");
+                assertThat(((Number) ((Map<?, ?>) criteriaSummary.get("logic")).get("score")).intValue())
                         .isEqualTo(scores.get(sessionId));
                 assertThat(detail.report().cultureAnalysis()).containsKey("culture_axis");
             }

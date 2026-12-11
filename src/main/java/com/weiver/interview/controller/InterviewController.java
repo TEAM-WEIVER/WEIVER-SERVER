@@ -7,10 +7,13 @@ import com.weiver.global.exception.ErrorCode;
 import com.weiver.global.security.principal.AuthenticatedPrincipal;
 import com.weiver.interview.dto.response.InterviewAnalysisSubmitResponse;
 import com.weiver.interview.dto.response.InterviewAnswerAudioResponseDTO;
+import com.weiver.interview.dto.response.InterviewReportDetailResponseDTO;
 import com.weiver.interview.dto.response.InterviewSessionDetailResponseDTO;
+import com.weiver.interview.dto.response.InterviewTranscriptResponseDTO;
 import com.weiver.interview.service.InterviewAnswerVoiceService;
 import com.weiver.interview.service.InterviewFlowService;
 import com.weiver.interview.service.InterviewHistoryService;
+import com.weiver.interview.service.InterviewReportService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -38,6 +41,7 @@ public class InterviewController {
     private final InterviewFlowService interviewFlowService;
     private final InterviewAnswerVoiceService interviewAnswerVoiceService;
     private final InterviewHistoryService interviewHistoryService;
+    private final InterviewReportService interviewReportService;
 
     @Operation(
             summary = "면접 분석 요청 (면접 결과 제출)",
@@ -115,5 +119,56 @@ public class InterviewController {
         InterviewSessionDetailResponseDTO response =
                 interviewHistoryService.getDetail(principal.publicId(), interviewSessionId);
         return ResponseEntity.ok(ApiResponse.success(response));
+    }
+
+    @Operation(
+            summary = "역량 리포트 상세 조회",
+            description = "내 면접 세션의 리포트를 화면 값으로 가공해 돌려준다.\n\n"
+                    + "- `skill_fit.overall_score`: 기술핏 총점(0~100 척도, 실제 20~100). 역량 6개와 기술 정확성 중 점수가 있는 "
+                    + "기준의 평균(1~5)을 환산한 값. 점수가 있는 기준이 없으면 null\n"
+                    + "- `skill_fit.competencies`: 역량 6개의 퍼센트(점수 1~5 ×20)와 근거 질문 코드(`evidence_question_codes`, 빈 배열 가능). "
+                    + "순서는 성장가능성, 일관성, 문제해결력, 논리성, 협업 및 팀워크, 대처능력으로 고정. 점수가 없는 역량은 빠짐\n"
+                    + "- `skill_fit.technical_accuracy`: 항상 있는 객체. 기술 정확성 등급(`level`, 1~5 또는 null)과 "
+                    + "평가 이유(`description`). `level`이 null이면 `description`은 측정하지 못한 이유\n"
+                    + "- `skill_fit.skill_tags`: 기술스택 키워드(지원자 단위의 현재 값)\n"
+                    + "- `culture_fit.culturefit_style`: 이 세션의 좌표로 판정한 스타일\n"
+                    + "- `culture_fit.axes`: 4개 문화 축과 하위 가치의 퍼센트, `top_two_axes`: 점수 상위 2개 축\n"
+                    + "- 401 `UNAUTHORIZED` / 403 `FORBIDDEN`(구직자 아님) / 404 `INTERVIEW_SESSION_NOT_FOUND`(없거나 타인 세션) "
+                    + "/ 404 `DETAIL_ANALYSIS_REPORT_NOT_FOUND`(리포트가 아직 없음)"
+    )
+    @GetMapping("/{interviewSessionId}/report")
+    public ResponseEntity<ApiResponse<InterviewReportDetailResponseDTO>> getInterviewReport(
+            @Parameter(description = "면접 세션 ID(UUID)") @PathVariable UUID interviewSessionId,
+            @AuthenticationPrincipal @Parameter(hidden = true) AuthenticatedPrincipal principal
+    ) {
+        String applicantPublicId = requireApplicant(principal);
+        return ResponseEntity.ok(ApiResponse.success(
+                interviewReportService.getReport(applicantPublicId, interviewSessionId)));
+    }
+
+    @Operation(
+            summary = "면접 스크립트 조회",
+            description = "내 면접 세션의 문답을 기술 면접(`skill`, 질문 코드 `S_`)과 컬처 면접(`culture`, 질문 코드 `C_`)으로 "
+                    + "나눠 돌려준다. 역량·가치별 구분은 저장돼 있지 않다.\n\n"
+                    + "- 401 `UNAUTHORIZED` / 403 `FORBIDDEN`(구직자 아님) / 404 `INTERVIEW_SESSION_NOT_FOUND`(없거나 타인 세션)"
+    )
+    @GetMapping("/{interviewSessionId}/transcript")
+    public ResponseEntity<ApiResponse<InterviewTranscriptResponseDTO>> getInterviewTranscript(
+            @Parameter(description = "면접 세션 ID(UUID)") @PathVariable UUID interviewSessionId,
+            @AuthenticationPrincipal @Parameter(hidden = true) AuthenticatedPrincipal principal
+    ) {
+        String applicantPublicId = requireApplicant(principal);
+        return ResponseEntity.ok(ApiResponse.success(
+                interviewReportService.getTranscript(applicantPublicId, interviewSessionId)));
+    }
+
+    private String requireApplicant(AuthenticatedPrincipal principal) {
+        if (principal == null) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED);
+        }
+        if (principal.role() != UserRole.APPLICANT) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
+        return principal.publicId();
     }
 }

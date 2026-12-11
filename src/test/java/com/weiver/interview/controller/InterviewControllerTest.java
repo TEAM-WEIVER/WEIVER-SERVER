@@ -14,6 +14,7 @@ import com.weiver.interview.dto.response.InterviewSessionDetailResponseDTO;
 import com.weiver.interview.dto.response.InterviewSessionReportResponseDTO;
 import com.weiver.interview.domain.InterviewSession;
 import com.weiver.interview.service.InterviewHistoryService;
+import com.weiver.interview.service.InterviewReportService;
 import com.weiver.interview.service.InterviewAnswerVoiceService;
 import com.weiver.interview.service.InterviewFlowService;
 import org.junit.jupiter.api.AfterEach;
@@ -64,6 +65,8 @@ class InterviewControllerTest {
     private InterviewAnswerVoiceService interviewAnswerVoiceService;
     @MockitoBean
     private InterviewHistoryService interviewHistoryService;
+    @MockitoBean
+    private InterviewReportService interviewReportService;
 
     @MockitoBean
     private JwtTokenProvider jwtTokenProvider;
@@ -106,7 +109,9 @@ class InterviewControllerTest {
         given(interviewHistoryService.getDetail(publicId, sessionId)).willReturn(new InterviewSessionDetailResponseDTO(
                 sessionId, "0f8fad5b-d9cb-469f-a165-70867728950e", "REPORT_COMPLETED",
                 LocalDateTime.of(2026, 12, 6, 10, 0),
-                new InterviewSessionReportResponseDTO(Map.of("overall_score", 81), Map.of("culture_axis_scores", Map.of()))));
+                new InterviewSessionReportResponseDTO(
+                        Map.of("criteria_summary", Map.of("logic", Map.of("score", 4))),
+                        Map.of("culture_axis_scores", Map.of()))));
 
         // when, then
         mockMvc.perform(get("/api/interviews/{interviewSessionId}", sessionId).with(customAuth(publicId)))
@@ -116,7 +121,7 @@ class InterviewControllerTest {
                 .andExpect(jsonPath("$.data.posting_public_id").value("0f8fad5b-d9cb-469f-a165-70867728950e"))
                 .andExpect(jsonPath("$.data.status").value("REPORT_COMPLETED"))
                 .andExpect(jsonPath("$.data.started_at").value("2026-12-06T10:00:00"))
-                .andExpect(jsonPath("$.data.report.skill_analysis.overall_score").value(81))
+                .andExpect(jsonPath("$.data.report.skill_analysis.criteria_summary.logic.score").value(4))
                 .andExpect(jsonPath("$.data.report.culture_analysis").exists())
                 .andExpect(jsonPath("$.data.transcript").doesNotExist());
     }

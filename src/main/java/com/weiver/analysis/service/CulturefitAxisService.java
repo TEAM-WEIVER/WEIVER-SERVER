@@ -10,7 +10,8 @@ import java.util.Map;
 /**
  * Schwartz 10개 기본 가치 점수를 상위 4개 문화 축과 2차원 좌표로 환산한다.
  *
- * <p>AI 서버가 {@code culture_axis}로 보내는 좌표와 같은 방식으로 계산한다.
+ * <p>AI 서버가 {@code culture_axis}로 보내는 좌표와 같은 방식, 같은 축 매핑으로 계산한다
+ * (AI {@code services/worker.py} {@code calculate_culture_axis}).
  * <ol>
  *   <li>10개 점수의 평균을 구해 각 점수에서 평균을 뺀다(정규화).</li>
  *   <li>정규화된 점수를 4개 축 그룹으로 묶어 그룹별 평균을 구한다.</li>
@@ -33,10 +34,27 @@ public class CulturefitAxisService {
     }
 
     /**
-     * 축별 원점수 평균(0~1). 기업 리포트의 4축 퍼센트 게이지가 이 값을 100배해 쓴다.
+     * 축별 원점수 평균(0~1). 역량 리포트의 4축 퍼센트 게이지가 이 값을 100배해 쓴다.
      */
     public Map<String, Double> calculateAxisScores(Map<String, Double> extractedCulturefit) {
         return groupAverages(extractedCulturefit, 0.0);
+    }
+
+    /**
+     * jsonb에서 읽은 {@code extracted_culturefit}(값 타입이 Object)로 축별 원점수 평균을 구한다.
+     * 숫자가 아닌 값은 없는 가치로 본다. 입력이 Map이 아니면 null이다.
+     */
+    public Map<String, Double> calculateAxisScoresFromStored(Object extractedCulturefit) {
+        if (!(extractedCulturefit instanceof Map<?, ?> stored)) {
+            return null;
+        }
+        Map<String, Double> traits = new LinkedHashMap<>();
+        stored.forEach((trait, score) -> {
+            if (trait instanceof String name && score instanceof Number number) {
+                traits.put(name, number.doubleValue());
+            }
+        });
+        return calculateAxisScores(traits);
     }
 
     /**

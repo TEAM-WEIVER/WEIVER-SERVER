@@ -1,5 +1,6 @@
 package com.weiver.interview.service;
 
+import com.weiver.analysis.domain.DetailAnalysisReport;
 import com.weiver.analysis.repository.DetailAnalysisReportRepository;
 import com.weiver.global.exception.BusinessException;
 import com.weiver.global.exception.ErrorCode;
@@ -14,7 +15,9 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -29,11 +32,25 @@ public class InterviewHistoryService {
     private final InterviewSessionRepository interviewSessionRepository;
     private final DetailAnalysisReportRepository detailAnalysisReportRepository;
 
-    /** 본인 공고를 확인한 뒤(404 JOB_POSTING_NOT_FOUND) 그 공고로 시작한 세션을 최근 시작순으로 돌려준다. */
+    /**
+     * 본인 공고를 확인한 뒤(404 JOB_POSTING_NOT_FOUND) 그 공고로 시작한 세션을 최근 시작순으로 돌려준다.
+     * 리포트가 있는 세션에는 기술핏 총점(0~100, {@link DetailAnalysisReport#getOverallScorePercentage()})을 붙이고, 없으면 null이다.
+     */
     public List<InterviewSessionSummaryResponseDTO> listByPosting(String applicantPublicId, String postingPublicId) {
         ApplicantJobPosting posting = applicantJobPostingService.requireOwnedPosting(applicantPublicId, postingPublicId);
-        return interviewSessionRepository.findAllByJobPostingOrderByCreateTimeDescInterviewIdDesc(posting).stream()
-                .map(InterviewSessionSummaryResponseDTO::from)
+        List<InterviewSession> sessions =
+                interviewSessionRepository.findAllByJobPostingOrderByCreateTimeDescInterviewIdDesc(posting);
+        if (sessions.isEmpty()) {
+            return List.of();
+        }
+
+        Map<UUID, Integer> scoreBySessionId = new HashMap<>();
+        for (DetailAnalysisReport report : detailAnalysisReportRepository.findAllByInterviewSession_JobPosting(posting)) {
+            scoreBySessionId.put(report.getInterviewSession().getInterviewSessionId(), report.getOverallScorePercentage());
+        }
+        return sessions.stream()
+                .map(session -> InterviewSessionSummaryResponseDTO.of(
+                        session, scoreBySessionId.get(session.getInterviewSessionId())))
                 .toList();
     }
 

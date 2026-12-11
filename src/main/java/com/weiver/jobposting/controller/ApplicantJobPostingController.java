@@ -5,8 +5,10 @@ import com.weiver.global.common.UserRole;
 import com.weiver.global.exception.BusinessException;
 import com.weiver.global.exception.ErrorCode;
 import com.weiver.global.security.principal.AuthenticatedPrincipal;
+import com.weiver.jobposting.dto.request.ApplicantJobPostingNoteRequestDTO;
 import com.weiver.jobposting.dto.request.ApplicantJobPostingRequestDTO;
 import com.weiver.jobposting.dto.response.ApplicantJobPostingCreatedResponseDTO;
+import com.weiver.jobposting.dto.response.ApplicantJobPostingNoteResponseDTO;
 import com.weiver.jobposting.dto.response.ApplicantJobPostingResponseDTO;
 import com.weiver.jobposting.service.ApplicantJobPostingService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -55,6 +57,29 @@ public class ApplicantJobPostingController {
             @AuthenticationPrincipal AuthenticatedPrincipal principal,
             @PathVariable String postingPublicId) {
         return ResponseEntity.ok(ApiResponse.success(service.detail(requireApplicant(principal), postingPublicId)));
+    }
+
+    @Operation(summary = "내 지원 공고 노트 조회",
+            description = "역량 리포트 화면의 Note에 쓰는 공고 단위 메모다. 저장한 노트가 없으면 `note`가 null이다.\n\n"
+                    + "- 401 `UNAUTHORIZED` / 403 `FORBIDDEN`(구직자 아님) / 404 `JOB_POSTING_NOT_FOUND`(없거나 타인 공고)")
+    @GetMapping("/{postingPublicId:" + PUBLIC_ID_PATTERN + "}/note")
+    public ResponseEntity<ApiResponse<ApplicantJobPostingNoteResponseDTO>> getNote(
+            @AuthenticationPrincipal AuthenticatedPrincipal principal,
+            @PathVariable String postingPublicId) {
+        return ResponseEntity.ok(ApiResponse.success(service.getNote(requireApplicant(principal), postingPublicId)));
+    }
+
+    @Operation(summary = "내 지원 공고 노트 저장",
+            description = "노트를 통째로 바꾼다. `note`가 null이거나 공백뿐이면 노트를 비운다. 최대 1000자다.\n\n"
+                    + "- 400 `VALIDATION_FAILED`(1000자 초과) / 401 `UNAUTHORIZED` / 403 `FORBIDDEN`(구직자 아님) "
+                    + "/ 404 `JOB_POSTING_NOT_FOUND`(없거나 타인 공고)")
+    @PutMapping(value = "/{postingPublicId:" + PUBLIC_ID_PATTERN + "}/note", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<ApiResponse<ApplicantJobPostingNoteResponseDTO>> updateNote(
+            @AuthenticationPrincipal AuthenticatedPrincipal principal,
+            @PathVariable String postingPublicId,
+            @RequestBody @Valid ApplicantJobPostingNoteRequestDTO request) {
+        return ResponseEntity.ok(ApiResponse.success(
+                service.updateNote(requireApplicant(principal), postingPublicId, request)));
     }
 
     private String requireApplicant(AuthenticatedPrincipal principal) {

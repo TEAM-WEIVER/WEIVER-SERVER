@@ -11,6 +11,7 @@ import com.weiver.interview.controller.InterviewController;
 import com.weiver.interview.service.InterviewAnswerVoiceService;
 import com.weiver.interview.service.InterviewFlowService;
 import com.weiver.interview.service.InterviewHistoryService;
+import com.weiver.interview.service.InterviewReportService;
 import com.weiver.interview.service.InterviewSessionService;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletRequest;
@@ -152,6 +153,9 @@ class ManagementPortSecurityTest {
 
     @MockitoBean
     private InterviewHistoryService interviewHistoryService;
+
+    @MockitoBean
+    private InterviewReportService interviewReportService;
 
     private final HttpClient httpClient = HttpClient.newBuilder()
             .proxy(HttpClient.Builder.NO_PROXY)
@@ -340,6 +344,9 @@ class ManagementPortSecurityTest {
 
         @MockitoBean
         private InterviewHistoryService interviewHistoryService;
+
+        @MockitoBean
+        private InterviewReportService interviewReportService;
 
         @BeforeEach
         void setUpNested() throws Exception {

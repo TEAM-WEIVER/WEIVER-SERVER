@@ -71,6 +71,34 @@ class InterviewHistoryServiceTest {
     }
 
     @Test
+    @DisplayName("#246: 리포트가 있는 세션에는 기준 점수 평균을 0~100으로 환산한 overall_score를 붙이고, 리포트가 없으면 null이다")
+    void listByPosting_AttachesOverallScore() {
+        // given
+        Applicant applicant = applicant();
+        ApplicantJobPosting posting = posting(applicant);
+        InterviewSession withReport = session(applicant, posting, InterviewSessionStatus.REPORT_COMPLETED, STARTED_AT.plusHours(1));
+        InterviewSession withoutReport = session(applicant, posting, InterviewSessionStatus.FINISHED, STARTED_AT);
+        given(applicantJobPostingService.requireOwnedPosting(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID)).willReturn(posting);
+        given(interviewSessionRepository.findAllByJobPostingOrderByCreateTimeDescInterviewIdDesc(posting))
+                .willReturn(List.of(withReport, withoutReport));
+        given(detailAnalysisReportRepository.findAllByInterviewSession_JobPosting(posting))
+                .willReturn(List.of(DetailAnalysisReport.builder()
+                        .applicant(applicant).interviewSession(withReport)
+                        .skillAnalysis(Map.of("criteria_summary", Map.of(
+                                "learning", Map.of("score", 5),
+                                "logic", Map.of("score", 4),
+                                "technical_accuracy", Map.of("score", 4)))).build()));
+
+        // when
+        List<InterviewSessionSummaryResponseDTO> result =
+                interviewHistoryService.listByPosting(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID);
+
+        // then: 점수 5, 4, 4 → 평균 4.333… → 87
+        assertThat(result).extracting(InterviewSessionSummaryResponseDTO::overallScore)
+                .containsExactly(87, null);
+    }
+
+    @Test
     @DisplayName("V2: 공고에 세션이 없으면 빈 목록이다")
     void listByPosting_ReturnsEmptyList() {
         // given
@@ -105,7 +133,7 @@ class InterviewHistoryServiceTest {
         Applicant applicant = applicant();
         ApplicantJobPosting posting = posting(applicant);
         InterviewSession session = session(applicant, posting, InterviewSessionStatus.REPORT_COMPLETED, STARTED_AT);
-        Map<String, Object> skill = Map.of("overall_score", 81);
+        Map<String, Object> skill = Map.of("criteria_summary", Map.of("logic", Map.of("score", 4)));
         Map<String, Object> culture = Map.of("culture_axis", Map.of("x_axis", 0.2, "y_axis", -0.1));
         given(interviewSessionRepository.findByInterviewSessionIdAndApplicant_PublicId(
                 session.getInterviewSessionId(), APPLICANT_PUBLIC_ID)).willReturn(Optional.of(session));
