@@ -93,6 +93,8 @@ import com.weiver.interview.type.InterviewSessionStatus;
 import com.weiver.interview.websocket.InterviewWebSocketController;
 import com.weiver.jobposting.dto.request.ApplicantJobPostingRequestDTO;
 import com.weiver.jobposting.service.ApplicantJobPostingService;
+import com.weiver.jobposting.service.PostingDocumentAnalysisRequestService;
+import com.weiver.jobposting.service.PostingDocumentSnapshotService;
 import com.weiver.jobposting.service.PostingJdAnalysisService;
 import com.weiver.jobposting.event.handler.PostingJdAnalysisCompletedHandler;
 import com.weiver.jobposting.controller.PostingJdAnalysisController;
@@ -225,6 +227,7 @@ class PostingInterviewFlowIntegrationTest {
             InterviewFlowService.class, InterviewHistoryService.class, InterviewReportService.class,
             InterviewQuestionVoiceService.class, SpeechTtsExecutor.class,
             PostingJdAnalysisController.class, PostingJdAnalysisService.class, PostingJdAnalysisCompletedHandler.class,
+            PostingDocumentAnalysisRequestService.class, PostingDocumentSnapshotService.class,
             ResumeService.class, ResumeItemService.class, ApplicantProvider.class, ApplicantJobPostingService.class,
             ApplicantJobPostingEssayService.class, ApplicationPortfolioService.class, ApplicantAnalysisSubmissionService.class,
             ApplicantAnalysisSnapshotService.class, CulturefitAxisService.class, AiRoundtripMetrics.class,

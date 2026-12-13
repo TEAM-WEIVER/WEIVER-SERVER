@@ -15,14 +15,16 @@ class PostingDocumentAnalysisTest {
     private static final OffsetDateTime NOW = OffsetDateTime.parse("2026-12-13T10:00:00+09:00");
 
     @Test
-    @DisplayName("제출본의 공고·제출 버전과 JD 버전으로 REQUESTED 행을 만들고 요청 ID로 회신을 대조한다")
+    @DisplayName("제출본의 공고·제출 버전과 성공한 JD 버전으로 REQUESTED 행을 만들고 요청 ID로 회신을 대조한다")
     void requestsCombination() {
         ApplicantJobPosting posting = ApplicantJobPosting.builder().publicId("posting-a").build();
-        PostingDocumentAnalysis analysis = PostingDocumentAnalysis.request(submission(posting, 2), 3, "event-1", NOW);
+        PostingJdAnalysis jd = succeededJd(posting, 3);
+        PostingDocumentAnalysis analysis = PostingDocumentAnalysis.request(submission(posting, 2), jd, "event-1", NOW);
 
         assertThat(analysis.getStatus()).isEqualTo(PostingDocumentAnalysisStatus.REQUESTED);
         assertThat(analysis.getJobPosting()).isSameAs(posting);
         assertThat(analysis.getJdVersion()).isEqualTo(3);
+        assertThat(analysis.getJdAnalysis()).isSameAs(jd);
         assertThat(analysis.getSubmissionVersion()).isEqualTo(2);
         assertThat(analysis.getDeadlineAt()).isNull();
         assertThat(analysis.isResultOf("event-1")).isTrue();
@@ -68,13 +70,39 @@ class PostingDocumentAnalysisTest {
     void rejectsNonPositiveVersions() {
         ApplicantJobPosting posting = ApplicantJobPosting.builder().publicId("posting-a").build();
         assertThatThrownBy(() -> submission(posting, 0)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> PostingDocumentAnalysis.request(submission(posting, 1), 0, "event", NOW))
-                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> PostingDocumentAnalysis.request(submission(posting, 1), succeededJd(posting, 0),
+                "event", NOW)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    @DisplayName("JD 분석이 성공하지 않았거나 다른 공고의 JD면 요청 행을 만들지 않는다")
+    void requiresSucceededJdOfSamePosting() {
+        ApplicantJobPosting posting = ApplicantJobPosting.builder().jobPostingId(1L).publicId("posting-a").build();
+        ApplicantJobPosting other = ApplicantJobPosting.builder().jobPostingId(2L).publicId("posting-b").build();
+        PostingJdAnalysis requested = new PostingJdAnalysis(posting, 1, "jd-event", NOW);
+        PostingJdAnalysis failed = new PostingJdAnalysis(posting, 1, "jd-event", NOW);
+        failed.fail("JD", "INVALID");
+
+        assertThatThrownBy(() -> PostingDocumentAnalysis.request(submission(posting, 1), requested, "event", NOW))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> PostingDocumentAnalysis.request(submission(posting, 1), failed, "event", NOW))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> PostingDocumentAnalysis.request(submission(posting, 1), succeededJd(other, 1),
+                "event", NOW)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(PostingDocumentAnalysis.request(submission(posting, 1),
+                succeededJd(ApplicantJobPosting.builder().jobPostingId(1L).build(), 1), "event", NOW).getJdVersion())
+                .isEqualTo(1);
     }
 
     private PostingDocumentAnalysis requested() {
         ApplicantJobPosting posting = ApplicantJobPosting.builder().publicId("posting-a").build();
-        return PostingDocumentAnalysis.request(submission(posting, 1), 1, "event-1", NOW);
+        return PostingDocumentAnalysis.request(submission(posting, 1), succeededJd(posting, 1), "event-1", NOW);
+    }
+
+    private PostingJdAnalysis succeededJd(ApplicantJobPosting posting, int jdVersion) {
+        PostingJdAnalysis jd = new PostingJdAnalysis(posting, jdVersion, "jd-event-" + jdVersion, NOW);
+        jd.succeed(PostingJdAnalysis.JdStatus.INSUFFICIENT, null);
+        return jd;
     }
 
     private PostingDocumentSubmission submission(ApplicantJobPosting posting, int version) {

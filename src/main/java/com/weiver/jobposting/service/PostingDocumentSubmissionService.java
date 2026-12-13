@@ -10,7 +10,6 @@ import com.weiver.jobposting.domain.ApplicantJobPosting;
 import com.weiver.jobposting.domain.PostingDocumentSnapshot;
 import com.weiver.jobposting.domain.PostingDocumentSubmission;
 import com.weiver.jobposting.dto.response.PostingDocumentSubmitResponseDTO;
-import com.weiver.jobposting.repository.PostingDocumentAnalysisRepository;
 import com.weiver.jobposting.repository.PostingDocumentSubmissionRepository;
 import com.weiver.jobposting.type.PostingDocumentSubmitStatus;
 import com.weiver.portfolio.dto.response.ApplicationPortfolioFileDTO;
@@ -45,7 +44,7 @@ public class PostingDocumentSubmissionService {
     private final ApplicationPortfolioService portfolioService;
     private final PostingDocumentSnapshotService snapshotService;
     private final PostingDocumentSubmissionRepository submissionRepository;
-    private final PostingDocumentAnalysisRepository analysisRepository;
+    private final PostingDocumentAnalysisRequestService analysisRequestService;
 
     @Transactional
     public PostingDocumentSubmitResponseDTO submit(String applicantPublicId, String postingPublicId) {
@@ -92,11 +91,13 @@ public class PostingDocumentSubmissionService {
         return snapshotService.assemble(resume, essay, portfolio);
     }
 
-    /** 현재 JD 버전과 이 제출본 조합의 요청 행이 있으면 REQUESTED, 없으면 JD 분석을 기다린다. */
+    /**
+     * 현재 JD 분석이 성공했으면 같은 잠금 안에서 서류 분석을 요청하고 REQUESTED를, 아니면 WAITING_JD를 돌려준다.
+     * 서류가 그대로여도 검사하므로, 아직 요청되지 않은 조합은 이때 요청된다.
+     */
     private PostingDocumentSubmitResponseDTO response(ApplicantJobPosting posting, PostingDocumentSubmission submission,
                                                       boolean changed) {
-        boolean requested = analysisRepository.findByJobPosting_JobPostingIdAndJdVersionAndSubmissionVersion(
-                posting.getJobPostingId(), posting.getJdVersion(), submission.getSubmissionVersion()).isPresent();
+        boolean requested = analysisRequestService.requestIfReady(posting).isPresent();
         return new PostingDocumentSubmitResponseDTO(posting.getPublicId(), submission.getSubmissionVersion(), changed,
                 requested ? PostingDocumentSubmitStatus.REQUESTED : PostingDocumentSubmitStatus.WAITING_JD);
     }

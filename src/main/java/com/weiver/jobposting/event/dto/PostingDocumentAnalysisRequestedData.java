@@ -10,8 +10,8 @@ import java.util.Objects;
 /**
  * 공고별 지원 서류 분석 요청(POSTING_DOCUMENT_ANALYSIS_REQUESTED) data.
  *
- * <p>공고와 두 버전으로 분석 대상을 지정하고, 서류 필드는 제출본을 그대로 옮긴다. AI는
- * {@code posting_public_id}와 {@code jd_version}으로 JD 분석 결과를 찾는다.
+ * <p>공고와 두 버전으로 분석 대상을 지정하고, 서류 필드는 제출본을 그대로 옮긴다. JD 요청에는 {@code jd_version}이
+ * 없으므로 AI가 이 값으로 JD 결과를 고르는 방식은 AI 협의 대상이다.
  */
 public record PostingDocumentAnalysisRequestedData(
         @JsonProperty("applicant_id") Long applicantId,

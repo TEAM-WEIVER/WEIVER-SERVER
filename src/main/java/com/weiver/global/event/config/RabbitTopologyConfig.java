@@ -52,6 +52,7 @@ public class RabbitTopologyConfig {
     /*
         Spring -> AI
         posting.jd.analysis.requested
+        posting.document.analysis.requested
         jd.analysis.requested
         applicant.analysis.requested
         matching.requested

@@ -23,6 +23,9 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.BDDMockito.then;
+import static org.mockito.BDDMockito.willThrow;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 
@@ -32,8 +35,9 @@ class PostingJdAnalysisServiceTest {
     private final ApplicantJobPostingRepository postings = mock(ApplicantJobPostingRepository.class);
     private final PostingJdAnalysisRepository analyses = mock(PostingJdAnalysisRepository.class);
     private final ApplicantJobPostingService owner = mock(ApplicantJobPostingService.class);
+    private final PostingDocumentAnalysisRequestService documentRequests = mock(PostingDocumentAnalysisRequestService.class);
     private final PostingJdAnalysisService service = new PostingJdAnalysisService(
-            postings, analyses, mock(DomainEventPublisher.class), owner);
+            postings, analyses, mock(DomainEventPublisher.class), owner, documentRequests);
     private final PostingJdAnalysisCompletedHandler handler = new PostingJdAnalysisCompletedHandler(mapper, service);
     private final ApplicantJobPosting posting = ApplicantJobPosting.builder()
             .jobPostingId(10L).publicId("p").jdVersion(2).build();
@@ -83,6 +87,41 @@ class PostingJdAnalysisServiceTest {
         assertThat(row.getErrorStage()).isEqualTo("JD");
         assertThat(row.getErrorCode()).isEqualTo("INVALID");
         assertThat(row.getResult()).isNull();
+    }
+
+    @Test
+    @DisplayName("현재 요청의 성공을 저장할 때만 같은 공고 잠금 안에서 서류 분석 준비 검사를 한 번 부른다")
+    void checksDocumentReadinessOnlyAfterCurrentSuccess() throws Exception {
+        var row = new PostingJdAnalysis(posting, 2, "current", OffsetDateTime.now());
+        given(postings.findForAnalysisUpdate("p", 1L)).willReturn(Optional.of(posting));
+        given(analyses.findByPosting_JobPostingIdAndJdVersion(10L, 2)).willReturn(Optional.of(row));
+
+        handler.handle(success("p", 1, "current"));
+        handler.handle(success("p", 2, "old"));
+        then(documentRequests).shouldHaveNoInteractions();
+
+        handler.handle(success("p", 2, "current"));
+        handler.handle(success("p", 2, "current"));
+        then(documentRequests).should(times(1)).requestIfReady(posting);
+
+        var failedRow = new PostingJdAnalysis(posting, 2, "failed", OffsetDateTime.now());
+        given(analyses.findByPosting_JobPostingIdAndJdVersion(10L, 2)).willReturn(Optional.of(failedRow));
+        handler.handle(EventEnvelope.result(handler.support(), mapper.readTree("""
+                {"applicant_id":1,"posting_public_id":"p","outcome":"FAILED","error":{"stage":"JD","code":"INVALID"}}
+                """), "reply", "failed"));
+        then(documentRequests).should(times(1)).requestIfReady(posting);
+    }
+
+    @Test
+    @DisplayName("서류 분석 요청 저장이 실패하면 같은 트랜잭션의 JD 성공 처리도 예외로 끝난다")
+    void propagatesDocumentRequestFailure() {
+        var row = new PostingJdAnalysis(posting, 2, "current", OffsetDateTime.now());
+        given(postings.findForAnalysisUpdate("p", 1L)).willReturn(Optional.of(posting));
+        given(analyses.findByPosting_JobPostingIdAndJdVersion(10L, 2)).willReturn(Optional.of(row));
+        willThrow(new IllegalArgumentException("snapshot")).given(documentRequests).requestIfReady(posting);
+
+        assertThatThrownBy(() -> handler.handle(success("p", 2, "current")))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @ParameterizedTest

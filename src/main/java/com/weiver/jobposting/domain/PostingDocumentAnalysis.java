@@ -14,8 +14,9 @@ import java.util.Objects;
  * <p>JD 결과를 기다리는 동안에는 행이 없다. 실제로 요청을 발행할 때 REQUESTED로 만든다. 결과 반영(#260)은
  * {@link #markSucceeded}·{@link #markFailed}로 하고, 회신은 {@link #isResultOf}로 요청 event_id와 대조한다.
  *
- * <p>제출본과는 (job_posting_id, submission_version) 복합 FK로 이어 다른 공고의 제출본과 묶이지 않게 한다.
- * JD 분석 결과와의 (job_posting_id, jd_version) 복합 FK는 #248의 JD 분석 모델을 받은 뒤 추가한다.
+ * <p>제출본과는 (job_posting_id, submission_version), JD 분석과는 (job_posting_id, jd_version) 복합 FK로 이어
+ * 다른 공고의 제출본이나 없는 JD 버전과 묶이지 않게 한다. 두 연관은 PK가 아닌 유일키를 참조하므로 LAZY로 적어도
+ * 즉시 로딩될 수 있다(미확인). 목록 조회에서는 연관을 따라가지 말고 버전 컬럼을 쓴다.
  */
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
@@ -69,6 +70,17 @@ public class PostingDocumentAnalysis extends BaseTimeEntity {
     }, foreignKey = @ForeignKey(name = "fk_posting_document_analyses_submission"))
     private PostingDocumentSubmission submission;
 
+    /** 공고·JD 버전 복합 FK. 요청 시점에 성공한 JD 분석만 연결한다. 값은 jobPosting·jdVersion 필드로만 쓴다. */
+    @ToString.Exclude
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumns(value = {
+            @JoinColumn(name = "job_posting_id", referencedColumnName = "job_posting_id",
+                    insertable = false, updatable = false),
+            @JoinColumn(name = "jd_version", referencedColumnName = "jd_version",
+                    insertable = false, updatable = false)
+    }, foreignKey = @ForeignKey(name = "fk_posting_document_analyses_jd_analysis"))
+    private PostingJdAnalysis jdAnalysis;
+
     /** 요청 봉투의 event_id. 완료 이벤트의 correlation_id와 맞춰 본다. */
     @Column(name = "event_id", nullable = false, updatable = false, length = 36)
     private String eventId;
@@ -111,22 +123,35 @@ public class PostingDocumentAnalysis extends BaseTimeEntity {
     @Column(name = "finished_at")
     private OffsetDateTime finishedAt;
 
-    /** 같은 공고의 제출본과 JD 버전으로 요청 행을 만든다. */
-    public static PostingDocumentAnalysis request(
-            PostingDocumentSubmission submission, int jdVersion, String eventId, OffsetDateTime requestedAt) {
+    /** 같은 공고의 제출본과 성공한 JD 분석으로 요청 행을 만든다. */
+    public static PostingDocumentAnalysis request(PostingDocumentSubmission submission, PostingJdAnalysis jdAnalysis,
+                                                  String eventId, OffsetDateTime requestedAt) {
         Objects.requireNonNull(submission, "submission must not be null");
-        if (jdVersion < 1) {
+        Objects.requireNonNull(jdAnalysis, "jdAnalysis must not be null");
+        if (jdAnalysis.getJdVersion() < 1) {
             throw new IllegalArgumentException("jdVersion must be positive");
+        }
+        if (!samePosting(submission.getJobPosting(), jdAnalysis.getPosting())) {
+            throw new IllegalArgumentException("submission and jdAnalysis must belong to the same posting");
+        }
+        if (jdAnalysis.getStatus() != PostingJdAnalysis.Status.SUCCEEDED) {
+            throw new IllegalStateException("jdAnalysis must be SUCCEEDED");
         }
         return PostingDocumentAnalysis.builder()
                 .jobPosting(submission.getJobPosting())
                 .submission(submission)
-                .jdVersion(jdVersion)
+                .jdAnalysis(jdAnalysis)
+                .jdVersion(jdAnalysis.getJdVersion())
                 .submissionVersion(submission.getSubmissionVersion())
                 .eventId(Objects.requireNonNull(eventId, "eventId must not be null"))
                 .status(PostingDocumentAnalysisStatus.REQUESTED)
                 .requestedAt(Objects.requireNonNull(requestedAt, "requestedAt must not be null"))
                 .build();
+    }
+
+    private static boolean samePosting(ApplicantJobPosting left, ApplicantJobPosting right) {
+        return left == right || (left != null && right != null && left.getJobPostingId() != null
+                && left.getJobPostingId().equals(right.getJobPostingId()));
     }
 
     public boolean isRequested() {

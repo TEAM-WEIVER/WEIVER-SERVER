@@ -3,6 +3,9 @@ package com.weiver.jobposting.event;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import com.weiver.global.event.dto.EventEnvelope;
+import com.weiver.global.event.dto.EventType;
+import com.weiver.global.event.util.EventRoutingKeys;
 import com.weiver.jobposting.domain.PostingDocumentSnapshot;
 import com.weiver.jobposting.event.dto.PostingDocumentAnalysisRequestedData;
 import org.junit.jupiter.api.DisplayName;
@@ -14,8 +17,8 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * ② 요청 data를 AI 협의안(Issue #211 유의사항)의 snake_case 필드로 직렬화하는지 확인한다.
- * EventType과 봉투 직렬화는 #248의 DomainEventPayloadContractTest가 맡는다.
+ * ② 요청 data를 AI 협의안(Issue #211 유의사항)의 snake_case 필드로 직렬화하고,
+ * 공통 봉투 1.0과 routing key로 AI 큐 바인딩에 실리는지 확인한다.
  */
 class PostingDocumentAnalysisRequestedDataContractTest {
 
@@ -69,6 +72,24 @@ class PostingDocumentAnalysisRequestedDataContractTest {
         assertThat(json.get("educations")).isEmpty();
         assertThat(json.has("portfolio")).isTrue();
         assertThat(json.get("portfolio").isNull()).isTrue();
+    }
+
+    @Test
+    @DisplayName("POSTING_DOCUMENT_ANALYSIS_REQUESTED는 posting.document.analysis.requested로 공통 봉투에 실린다")
+    void serializesRequestEnvelope() {
+        var envelope = EventEnvelope.request(EventType.POSTING_DOCUMENT_ANALYSIS_REQUESTED,
+                PostingDocumentAnalysisRequestedData.of(42L, "p", 1, 1, snapshot(portfolio())), "event-1");
+
+        JsonNode json = objectMapper.valueToTree(envelope);
+
+        assertThat(EventRoutingKeys.from(EventType.POSTING_DOCUMENT_ANALYSIS_REQUESTED))
+                .isEqualTo("posting.document.analysis.requested")
+                .matches("[a-z.]+\\.requested");
+        assertThat(json.get("event_id").asText()).isEqualTo("event-1");
+        assertThat(json.get("event_type").asText()).isEqualTo("POSTING_DOCUMENT_ANALYSIS_REQUESTED");
+        assertThat(json.get("version").asText()).isEqualTo("1.0");
+        assertThat(json.get("correlation_id").isNull()).isTrue();
+        assertThat(json.at("/data/submission_version").asInt()).isEqualTo(1);
     }
 
     private PostingDocumentSnapshot snapshot(PostingDocumentSnapshot.PortfolioData portfolio) {

@@ -30,6 +30,7 @@ public class PostingJdAnalysisService {
     private final PostingJdAnalysisRepository analyses;
     private final DomainEventPublisher publisher;
     private final ApplicantJobPostingService postingService;
+    private final PostingDocumentAnalysisRequestService documentAnalysisRequests;
 
     @Transactional(readOnly = true)
     public PostingJdAnalysisResponseDTO get(String applicantPublicId, String postingPublicId) {
@@ -80,6 +81,7 @@ public class PostingJdAnalysisService {
             return;
         }
         analysis.succeed(data.jdStatus(), data.result());
-        // #211 서류 분석 준비 검사는 이 위치에서 같은 공고 잠금 안에 연결한다.
+        // 서류가 먼저 제출됐으면 같은 공고 잠금 안에서 서류 분석을 요청한다(INSUFFICIENT 포함).
+        documentAnalysisRequests.requestIfReady(posting);
     }
 }

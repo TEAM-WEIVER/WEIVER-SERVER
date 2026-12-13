@@ -30,6 +30,7 @@ import com.weiver.jobposting.domain.ApplicantJobPosting;
 import com.weiver.jobposting.dto.request.ApplicantJobPostingUpdateRequestDTO;
 import com.weiver.jobposting.event.PostingJdInput;
 import com.weiver.jobposting.service.ApplicantJobPostingService;
+import com.weiver.jobposting.service.PostingDocumentAnalysisRequestService;
 import com.weiver.jobposting.service.PostingDocumentSubmissionService;
 import com.weiver.jobposting.service.PostingJdAnalysisService;
 import org.junit.jupiter.api.DisplayName;
@@ -159,6 +160,8 @@ class ApplicantJobPostingHttpTest {
     /** 같은 패키지의 서류 제출 컨트롤러가 스캔되므로 자리만 채운다. 제출 동작은 PostingDocumentSubmissionHttpTest가 검증한다. */
     @MockitoBean
     private PostingDocumentSubmissionService documentSubmissions;
+    @MockitoBean
+    private PostingDocumentAnalysisRequestService documentAnalysisRequests;
 
 
     @Test
