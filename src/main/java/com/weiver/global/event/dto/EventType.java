@@ -8,6 +8,9 @@ public enum EventType {
     POSTING_JD_ANALYSIS_REQUESTED,
     POSTING_JD_ANALYSIS_COMPLETED,
 
+    // 구직자 공고별 지원 서류 분석(완료 수신은 #260)
+    POSTING_DOCUMENT_ANALYSIS_REQUESTED,
+
     // 기존 기업 JD 분석
     JD_ANALYSIS_REQUESTED,
     JD_ANALYSIS_COMPLETED,
