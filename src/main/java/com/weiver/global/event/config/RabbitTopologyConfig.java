@@ -26,6 +26,7 @@ public class RabbitTopologyConfig {
     /*
         AI -> Spring
         applicant.profile.sync.completed
+        posting.jd.analysis.completed
         jd.analysis.completed
         applicant.analysis.completed
         matching.completed
@@ -50,6 +51,7 @@ public class RabbitTopologyConfig {
 
     /*
         Spring -> AI
+        posting.jd.analysis.requested
         jd.analysis.requested
         applicant.analysis.requested
         matching.requested
