@@ -93,6 +93,12 @@ import com.weiver.interview.type.InterviewSessionStatus;
 import com.weiver.interview.websocket.InterviewWebSocketController;
 import com.weiver.jobposting.dto.request.ApplicantJobPostingRequestDTO;
 import com.weiver.jobposting.service.ApplicantJobPostingService;
+import com.weiver.jobposting.service.PostingJdAnalysisService;
+import com.weiver.jobposting.event.handler.PostingJdAnalysisCompletedHandler;
+import com.weiver.jobposting.controller.PostingJdAnalysisController;
+import com.weiver.jobposting.dto.request.ApplicantJobPostingUpdateRequestDTO;
+import com.weiver.jobposting.dto.request.ApplicantJobPostingNoteRequestDTO;
+import com.weiver.jobposting.repository.PostingJdAnalysisRepository;
 import com.weiver.portfolio.service.ApplicationPortfolioService;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -218,6 +224,7 @@ class PostingInterviewFlowIntegrationTest {
             InterviewWebSocketController.class, InterviewController.class, PostingInterviewController.class,
             InterviewFlowService.class, InterviewHistoryService.class, InterviewReportService.class,
             InterviewQuestionVoiceService.class, SpeechTtsExecutor.class,
+            PostingJdAnalysisController.class, PostingJdAnalysisService.class, PostingJdAnalysisCompletedHandler.class,
             ResumeService.class, ResumeItemService.class, ApplicantProvider.class, ApplicantJobPostingService.class,
             ApplicantJobPostingEssayService.class, ApplicationPortfolioService.class, ApplicantAnalysisSubmissionService.class,
             ApplicantAnalysisSnapshotService.class, CulturefitAxisService.class, AiRoundtripMetrics.class,
@@ -282,6 +289,7 @@ class PostingInterviewFlowIntegrationTest {
     @Autowired private ApplicantAnalysisSubmissionRepository submissionRepository;
     @Autowired private TechnicalSkillReportRepository technicalSkillReportRepository;
     @Autowired private InterviewSessionRepository sessionRepository;
+    @Autowired private PostingJdAnalysisRepository jdAnalyses;
     @Autowired private JdbcTemplate jdbcTemplate;
     @Autowired private PlatformTransactionManager transactionManager;
 
@@ -300,6 +308,9 @@ class PostingInterviewFlowIntegrationTest {
         String postingA = postings.create(ownerId, postingRequest("회사 A")).postingPublicId();
         String postingB = postings.create(ownerId, postingRequest("회사 B")).postingPublicId();
         String postingWithoutResume = postings.create(ownerId, postingRequest("회사 C")).postingPublicId();
+        JsonNode firstJd = nextJd(postingA);
+        JsonNode otherJd = nextJd(postingB);
+        JsonNode failedJd = nextJd(postingWithoutResume);
         InterviewSession legacy = sessionRepository.save(InterviewSession.builder()
                 .applicant(owner).quarter("2026Q2").sessionStatus(InterviewSessionStatus.REPORT_COMPLETED).build());
 
@@ -334,6 +345,8 @@ class PostingInterviewFlowIntegrationTest {
         prepareCompletedApplicantAnalysis(owner);
 
         HttpHeaders applicantHeaders = loginAndRefresh(owner.getEmail());
+        verifyJdAnalysis(owner, other, postingA, postingB, postingWithoutResume,
+                firstJd, otherJd, failedJd, applicantHeaders);
         var frames = new LinkedBlockingQueue<JsonNode>();
         var subscribed = new AtomicBoolean();
         WebSocketStompClient client = new WebSocketStompClient(new StandardWebSocketClient());
@@ -400,6 +413,7 @@ class PostingInterviewFlowIntegrationTest {
             var firstRequests = new java.util.HashMap<UUID, JsonNode>();
             for (UUID sessionId : List.of(a1, a2, b1)) {
                 JsonNode request = nextRequest(EventType.INTERVIEW_QUESTION_REQUESTED, sessionId);
+                assertThat(request.at("/data/posting_public_id").asText()).isEqualTo(sessionId.equals(b1) ? postingB : postingA);
                 assertThat(request.at("/data/job").asText()).isEqualTo("DEVELOPER");
                 assertThat(request.at("/data/role").asText()).isEqualTo("BACKEND");
                 firstRequests.put(sessionId, request);
@@ -415,7 +429,9 @@ class PostingInterviewFlowIntegrationTest {
                 websocket.send("/app/interviews/" + sessionId + "/answers",
                         Map.of("question_code", "S_01_00", "sequence", 1, "answer", "답변 " + sessionId));
                 assertThat(frame(frames, "ANSWER_ACCEPTED").path("interview_session_id").asText()).isEqualTo(sessionId.toString());
-                reply(nextRequest(EventType.INTERVIEW_QUESTION_REQUESTED, sessionId), EventType.INTERVIEW_QUESTION_GENERATED,
+                var next = nextRequest(EventType.INTERVIEW_QUESTION_REQUESTED, sessionId);
+                assertThat(next.at("/data/posting_public_id")).isEqualTo(firstRequests.get(sessionId).at("/data/posting_public_id"));
+                reply(next, EventType.INTERVIEW_QUESTION_GENERATED,
                         new InterviewQuestionGeneratedData(applicantId, sessionId, "E_01_00", 2, "종료"));
                 assertThat(frame(frames, "INTERVIEW_FINISHED").path("interview_session_id").asText()).isEqualTo(sessionId.toString());
             }
@@ -432,7 +448,9 @@ class PostingInterviewFlowIntegrationTest {
                         .containsExactly("답변 " + sessionId);
                 reply(transcriptRequest, EventType.INTERVIEW_TRANSCRIPT_SAVED,
                         new InterviewTranscriptSavedData(applicantId, sessionId, true));
-                reply(nextRequest(EventType.INTERVIEW_REPORT_REQUESTED, sessionId), EventType.INTERVIEW_REPORT_COMPLETED,
+                var next = nextRequest(EventType.INTERVIEW_REPORT_REQUESTED, sessionId);
+                assertThat(next.at("/data/posting_public_id")).isEqualTo(firstRequests.get(sessionId).at("/data/posting_public_id"));
+                reply(next, EventType.INTERVIEW_REPORT_COMPLETED,
                         new InterviewReportCompletedData(applicantId, sessionId, "홍길동",
                                 List.of("Spring"), List.of(),
                                 evaluation(scores.get(sessionId)),
@@ -569,6 +587,108 @@ class PostingInterviewFlowIntegrationTest {
         assertThat(frame).as(type).isNotNull();
         assertThat(frame.path("type").asText()).isEqualTo(type);
         return frame;
+    }
+
+    private JsonNode nextJd(String posting) throws Exception {
+        var message = rabbit.receive(rabbitProperties.aiQueue(), 10_000);
+        assertThat(message).isNotNull();
+        assertThat(message.getMessageProperties().getReceivedRoutingKey()).isEqualTo("posting.jd.analysis.requested");
+        JsonNode request = objectMapper.readTree(message.getBody());
+        assertThat(request.path("event_type").asText()).isEqualTo("POSTING_JD_ANALYSIS_REQUESTED");
+        assertThat(request.at("/data/posting_public_id").asText()).isEqualTo(posting);
+        return request;
+    }
+
+    private void verifyJdAnalysis(Applicant owner, Applicant other, String a, String b, String c,
+                                  JsonNode first, JsonNode second, JsonNode third, HttpHeaders headers) throws Exception {
+        String path = "/api/job-postings/" + a + "/jd-analysis";
+        String user = owner.getPublicId();
+        Long id = owner.getApplicantId();
+        Long pk = postingIdOf(a);
+        assertThat(get(headers, path).path("status").asText()).isEqualTo("REQUESTED");
+        assertThat(jdAnalyses.findCurrent(pk, 1)).isEmpty();
+        var foreign = new HttpHeaders();
+        foreign.setBearerAuth(tokens.createAccessToken(other.getPublicId(), UserRole.APPLICANT, 0));
+        for (String target : List.of(a, UUID.randomUUID().toString())) {
+            var response = http.exchange("/api/job-postings/" + target + "/jd-analysis", HttpMethod.GET,
+                    new HttpEntity<>(foreign), JsonNode.class);
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+            assertThat(response.getBody().path("errorCode").asText()).isEqualTo("JOB_POSTING_NOT_FOUND");
+        }
+
+        var change = new ApplicantJobPostingUpdateRequestDTO(null, null, "변경 본문", null, false);
+        postings.updateNote(user, a, new ApplicantJobPostingNoteRequestDTO("노트"));
+        postings.update(user, a, new ApplicantJobPostingUpdateRequestDTO(null, null, null, "https://example.org", true));
+        new TransactionTemplate(transactionManager).executeWithoutResult(tx -> {
+            postings.update(user, a, change);
+            assertThat(jdAnalyses.findByPosting_JobPostingIdAndJdVersion(pk, 2)).isPresent();
+            assertThat(rabbit.receive(rabbitProperties.aiQueue(), 200)).isNull();
+            tx.setRollbackOnly();
+        });
+        assertThat(jdAnalyses.findByPosting_JobPostingIdAndJdVersion(pk, 2)).isEmpty();
+        assertThat(rabbit.receive(rabbitProperties.aiQueue(), 200)).isNull();
+        postings.update(user, a, change);
+        postings.update(user, a, change);
+        var current = nextJd(a);
+        assertThat(current.at("/data/description").asText()).isEqualTo("변경 본문");
+        assertThat(jdAnalyses.findByPosting_JobPostingIdAndJdVersion(pk, 2).orElseThrow().getEventId())
+                .isEqualTo(current.path("event_id").asText());
+
+        reply(first, EventType.POSTING_JD_ANALYSIS_COMPLETED,
+                Map.of("applicant_id", id, "posting_public_id", a, "outcome", "SUCCEEDED", "jd_status", "INSUFFICIENT"));
+        reply(current, EventType.POSTING_JD_ANALYSIS_COMPLETED,
+                Map.of("applicant_id", id, "posting_public_id", a, "outcome", "SUCCEEDED", "jd_status", "OK",
+                        "job", "기획", "role", "제품", "tech_stack", List.of(),
+                        "culture_signals", List.of(Map.of("text", "협업", "source_url", "https://example.org"))));
+        reply(second, EventType.POSTING_JD_ANALYSIS_COMPLETED,
+                Map.of("applicant_id", id, "posting_public_id", b, "outcome", "SUCCEEDED", "jd_status", "INSUFFICIENT"));
+        reply(third, EventType.POSTING_JD_ANALYSIS_COMPLETED,
+                Map.of("applicant_id", id, "posting_public_id", c, "outcome", "FAILED",
+                        "error", Map.of("stage", "JD", "code", "INVALID")));
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+            assertThat(jdAnalyses.findCurrent(pk, 2)).isPresent();
+            assertThat(jdAnalyses.findCurrent(postingIdOf(b), 1).orElseThrow().getJdStatus().name()).isEqualTo("INSUFFICIENT");
+            assertThat(get(headers, "/api/job-postings/" + c + "/jd-analysis").path("status").asText()).isEqualTo("FAILED");
+        });
+        var result = get(headers, path);
+        assertThat(result.path("jdVersion").asInt()).isEqualTo(2);
+        assertThat(result.path("jdStatus").asText()).isEqualTo("OK");
+        assertThat(result.at("/result/cultureSignals/0/sourceUrl").asText()).isEqualTo("https://example.org");
+        assertThat(jdAnalyses.findCurrent(pk, 1)).isEmpty();
+        var previous = jdAnalyses.findByPosting_JobPostingIdAndJdVersion(pk, 1).orElseThrow();
+        assertThat(previous.getStatus().name()).isEqualTo("REQUESTED");
+        assertThat(previous.getFinishedAt()).isNull();
+        assertThat(previous.getResult()).isNull();
+        assertThat(jdAnalyses.findCurrent(postingIdOf(c), 1)).isEmpty();
+        assertThat(jdAnalyses.findByPosting_JobPostingIdAndJdVersion(postingIdOf(c), 1)
+                .orElseThrow().getErrorCode()).isEqualTo("INVALID");
+
+        // 성공했던 버전도 공고 변경 직후부터 준비 검사에서 제외한다.
+        postings.update(user, b, change);
+        nextJd(b);
+        assertThat(jdAnalyses.findCurrent(postingIdOf(b), 1)).isEmpty();
+        assertThat(jdAnalyses.findCurrent(postingIdOf(b), 2)).isEmpty();
+        assertThat(get(headers, "/api/job-postings/" + b + "/jd-analysis").path("status").asText())
+                .isEqualTo("REQUESTED");
+        postings.update(user, b, new ApplicantJobPostingUpdateRequestDTO("새 회사", null, null, null, false));
+        var company = nextJd(b);
+        assertThat(company.at("/data/company_name").asText()).isEqualTo("새 회사");
+        assertThat(company.at("/data/description").asText()).isEqualTo("변경 본문");
+        postings.update(user, b, new ApplicantJobPostingUpdateRequestDTO(null, "새 직무", null, null, false));
+        var position = nextJd(b);
+        assertThat(position.at("/data/company_name").asText()).isEqualTo("새 회사");
+        assertThat(position.at("/data/position_name").asText()).isEqualTo("새 직무");
+        assertThat(position.at("/data/description").asText()).isEqualTo("변경 본문");
+        assertThat(position.path("event_id")).isNotEqualTo(company.path("event_id"));
+        assertThat(get(headers, "/api/job-postings/" + b + "/jd-analysis").path("jdVersion").asInt()).isEqualTo(4);
+
+        var constraints = jdbcTemplate.queryForList("""
+                select pg_get_constraintdef(oid) from pg_constraint
+                where conrelid = 'posting_jd_analyses'::regclass
+                """, String.class);
+        assertThat(constraints).contains("PRIMARY KEY (jd_analysis_id)", "UNIQUE (event_id)",
+                "UNIQUE (job_posting_id, jd_version)",
+                "FOREIGN KEY (job_posting_id) REFERENCES applicant_job_postings(job_posting_id)");
     }
 
     private JsonNode nextRequest(EventType type, UUID sessionId) throws Exception {

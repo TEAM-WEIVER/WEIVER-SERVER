@@ -318,8 +318,8 @@ class InterviewFlowServiceTest {
     }
 
     @Test
-    @DisplayName("R5 특성: 질문 요청 payload는 applicant_id·interview_session_id만 식별자로 갖고 공고 식별자·공고 서류는 없다(현재 계약 고정)")
-    void questionRequestedPayload_HasNoPostingFields() {
+    @DisplayName("질문 요청은 세션의 공고 공개 ID를 포함하고 서류는 포함하지 않는다")
+    void questionRequestedPayload_IncludesOnlyPostingPublicId() {
         // given
         Applicant applicant = applicant();
         given(applicantRepository.findByPublicId(APPLICANT_PUBLIC_ID)).willReturn(Optional.of(applicant));
@@ -338,11 +338,11 @@ class InterviewFlowServiceTest {
         Set<String> fields = new java.util.TreeSet<>();
         payload.fieldNames().forEachRemaining(fields::add);
         assertThat(fields).containsExactlyInAnyOrder(
-                "applicant_id", "applicant_name", "interview_session_id", "last_question_code",
+                "applicant_id", "applicant_name", "posting_public_id", "interview_session_id", "last_question_code",
                 "sequence", "job", "role", "last_interview");
         assertThat(payload.path("applicant_id").asLong()).isEqualTo(1L);
         assertThat(payload.path("interview_session_id").isNull()).isFalse();
-        assertThat(payload.toString()).doesNotContain(POSTING_PUBLIC_ID);
+        assertThat(payload.get("posting_public_id").asText()).isEqualTo(POSTING_PUBLIC_ID);
     }
 
     @Test
@@ -373,6 +373,7 @@ class InterviewFlowServiceTest {
         EventEnvelope<?> envelope = eventCaptor.getValue();
         assertThat(envelope.eventType()).isEqualTo(EventType.INTERVIEW_QUESTION_REQUESTED);
         InterviewQuestionRequestedData data = (InterviewQuestionRequestedData) envelope.data();
+        assertThat(data.postingPublicId()).isNull();
         assertThat(data.sequence()).isEqualTo(2);
         assertThat(data.lastQuestionCode()).isEqualTo("S_01_00");
         assertThat(data.lastInterview().question()).isEqualTo("첫 질문");
@@ -713,6 +714,8 @@ class InterviewFlowServiceTest {
 
         EventEnvelope<?> envelope = eventCaptor.getValue();
         assertThat(envelope.eventType()).isEqualTo(EventType.INTERVIEW_REPORT_REQUESTED);
+        JsonNode payload = new ObjectMapper().valueToTree(envelope.data());
+        assertThat(payload.get("posting_public_id").isNull()).isTrue();
         verifyNoInteractions(messagingTemplate);
     }
 
