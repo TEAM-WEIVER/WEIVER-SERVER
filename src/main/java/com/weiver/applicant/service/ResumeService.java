@@ -82,6 +82,23 @@ public class ResumeService {
                 .orElseThrow(() -> new BusinessException(ErrorCode.RESUME_NOT_FOUND));
     }
 
+    /** 이미 소유권을 확인한 공고의 공고별 이력서. 없으면 빈 값이다(서류 제출의 누락 판정용). */
+    @Transactional(readOnly = true)
+    public Optional<Resume> findApplicationResume(ApplicantJobPosting posting) {
+        return resumeRepository.findByJobPosting(posting);
+    }
+
+    /**
+     * 공고별 이력서 항목 쓰기용. 공고 행을 먼저 잠가 같은 공고의 서류 제출과 직렬화한다.
+     * 자기소개서·포트폴리오 쓰기와 같은 순서(공고 행 → 하위 행)로 잠근다.
+     */
+    public Resume requireApplicationResumeForUpdate(String applicantPublicId, String postingPublicId) {
+        ApplicantJobPosting posting = applicantJobPostingService.requireOwnedPostingForUpdate(
+                applicantPublicId, postingPublicId);
+        return resumeRepository.findByJobPosting(posting)
+                .orElseThrow(() -> new BusinessException(ErrorCode.RESUME_NOT_FOUND));
+    }
+
     @Transactional(readOnly = true)
     public ResumeResponseDTO getApplicationResume(String applicantPublicId, String postingPublicId) {
         return toResponse(requireApplicationResume(applicantPublicId, postingPublicId));

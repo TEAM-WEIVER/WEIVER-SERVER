@@ -2,8 +2,10 @@ package com.weiver.portfolio.service;
 
 import com.weiver.global.exception.BusinessException;
 import com.weiver.global.exception.ErrorCode;
+import com.weiver.global.s3.dto.S3ObjectLocation;
 import com.weiver.global.s3.service.S3Service;
 import com.weiver.jobposting.domain.ApplicantJobPosting;
+import com.weiver.jobposting.repository.PostingDocumentSubmissionRepository;
 import com.weiver.jobposting.service.ApplicantJobPostingService;
 import com.weiver.portfolio.domain.ApplicationPortfolio;
 import com.weiver.portfolio.dto.response.ApplicationPortfolioFileDTO;
@@ -31,14 +33,17 @@ public class ApplicationPortfolioService {
 
     private final ApplicantJobPostingService postingService;
     private final ApplicationPortfolioRepository repository;
+    private final PostingDocumentSubmissionRepository submissions;
     private final S3Service storage;
     private final TransactionTemplate writes;
 
     public ApplicationPortfolioService(ApplicantJobPostingService postingService,
-                                       ApplicationPortfolioRepository repository, S3Service storage,
+                                       ApplicationPortfolioRepository repository,
+                                       PostingDocumentSubmissionRepository submissions, S3Service storage,
                                        PlatformTransactionManager transactionManager) {
         this.postingService = postingService;
         this.repository = repository;
+        this.submissions = submissions;
         this.storage = storage;
         this.writes = new TransactionTemplate(transactionManager);
     }
@@ -50,6 +55,11 @@ public class ApplicationPortfolioService {
                 storage.getPresignedUrl(portfolio.getFileKey()));
     }
 
+    /**
+     * 호출자의 트랜잭션에 참여한다. 서류 제출처럼 공고 행을 잠근 트랜잭션에서 부를 때 커넥션을 하나 더 빌리지 않게 한다.
+     * S3를 호출하지 않고 저장된 위치만 해석한다.
+     */
+    @Transactional(readOnly = true)
     public Optional<ApplicationPortfolioFileDTO> findFile(String applicantPublicId, String postingPublicId) {
         Long postingId = requirePosting(applicantPublicId, postingPublicId);
         return repository.findByJobPosting_JobPostingId(postingId).map(portfolio -> {
@@ -88,7 +98,7 @@ public class ApplicationPortfolioService {
             if (newKey == null) {
                 return null;
             }
-            String keyToRemove = portfolio.getFileKey();
+            String keyToRemove = releasableKey(posting.getJobPostingId(), portfolio.getFileKey());
             portfolio.replaceFile(file.getOriginalFilename(), file.getSize(), newKey);
             return keyToRemove;
         });
@@ -100,7 +110,7 @@ public class ApplicationPortfolioService {
             ApplicantJobPosting posting = lockOwnedPosting(applicantPublicId, postingPublicId);
             ApplicationPortfolio portfolio = requirePortfolio(posting.getJobPostingId());
             repository.delete(portfolio);
-            return portfolio.getFileKey();
+            return releasableKey(posting.getJobPostingId(), portfolio.getFileKey());
         });
         deleteIfPresent(previousKey);
     }
@@ -121,6 +131,19 @@ public class ApplicationPortfolioService {
         Long postingId = requirePosting(applicantPublicId, postingPublicId);
         return repository.lockPosting(postingId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.JOB_POSTING_NOT_FOUND));
+    }
+
+    /**
+     * 교체·삭제로 떼어 낸 파일 중 지워도 되는 키. 이 공고의 제출본이 참조하는 PDF는 AI가 제출 당시 파일을 읽을 수 있게
+     * 남기고 null을 돌려준다. 공고 행 잠금 안에서 부르므로 같은 공고의 제출과 겹치지 않는다. 남긴 파일의 보존 기간과
+     * 파기는 #216에서 정한다.
+     */
+    private String releasableKey(Long postingId, String fileKey) {
+        String objectKey = storage.resolveObjectLocation(fileKey).map(S3ObjectLocation::key).orElse(null);
+        if (objectKey != null && submissions.existsByJobPosting_JobPostingIdAndPortfolioFileKey(postingId, objectKey)) {
+            return null;
+        }
+        return fileKey;
     }
 
     private void rejectDuplicate(Long postingId) {

@@ -90,6 +90,7 @@ public enum ErrorCode {
 
     // ===================== JOB_POSTING =====================
     JOB_POSTING_NOT_FOUND("JOB_POSTING_NOT_FOUND", HttpStatus.NOT_FOUND, "존재하지 않는 공고입니다."),
+    POSTING_DOCUMENTS_INCOMPLETE("POSTING_DOCUMENTS_INCOMPLETE", HttpStatus.CONFLICT, "제출에 필요한 공고별 서류가 없습니다."),
 
     // ===================== INTERVIEW =====================
     INTERVIEW_SESSION_NOT_FOUND("INTERVIEW_SESSION_NOT_FOUND", HttpStatus.NOT_FOUND, "면접 세션을 찾을 수 없습니다."),

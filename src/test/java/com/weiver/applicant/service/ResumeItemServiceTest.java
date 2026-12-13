@@ -86,7 +86,7 @@ class ResumeItemServiceTest {
     @DisplayName("공고별 이력서에 항목을 추가할 때 이력서가 없으면 RESUME_NOT_FOUND를 전파하고 저장하지 않는다")
     void addEducation_ApplicationMissing_ResumeNotFound() {
         // given
-        given(resumeService.requireApplicationResume(APPLICANT_ID, POSTING_ID))
+        given(resumeService.requireApplicationResumeForUpdate(APPLICANT_ID, POSTING_ID))
                 .willThrow(new BusinessException(ErrorCode.RESUME_NOT_FOUND));
 
         // when & then
@@ -100,7 +100,7 @@ class ResumeItemServiceTest {
     @DisplayName("다른 이력서 소속 학력을 수정하면 EDUCATION_NOT_FOUND(404)다")
     void updateEducation_OtherResume_NotFound() {
         // given
-        given(resumeService.requireApplicationResume(APPLICANT_ID, POSTING_ID)).willReturn(application);
+        given(resumeService.requireApplicationResumeForUpdate(APPLICANT_ID, POSTING_ID)).willReturn(application);
         given(educationRepository.findByEducationIdAndResume(5L, application)).willReturn(Optional.empty());
 
         // when & then
@@ -133,7 +133,7 @@ class ResumeItemServiceTest {
     void updateExperience_ReplacesAllValues() {
         // given
         WorkExperience experience = WorkExperience.create(application, experienceDto(EmploymentStatus.EMPLOYED, null));
-        given(resumeService.requireApplicationResume(APPLICANT_ID, POSTING_ID)).willReturn(application);
+        given(resumeService.requireApplicationResumeForUpdate(APPLICANT_ID, POSTING_ID)).willReturn(application);
         given(workExperienceRepository.findByExperienceIdAndResume(3L, application)).willReturn(Optional.of(experience));
         given(workExperienceRepository.findByExperienceIdAndResume(4L, application)).willReturn(Optional.empty());
         ResumeScope scope = ResumeScope.application(APPLICANT_ID, POSTING_ID);
@@ -171,7 +171,7 @@ class ResumeItemServiceTest {
     @DisplayName("수상 추가는 공고별 이력서 소속으로 저장한다")
     void addAward_Application() {
         // given
-        given(resumeService.requireApplicationResume(APPLICANT_ID, POSTING_ID)).willReturn(application);
+        given(resumeService.requireApplicationResumeForUpdate(APPLICANT_ID, POSTING_ID)).willReturn(application);
         given(awardRepository.save(any(Award.class))).willAnswer(invocation -> invocation.getArgument(0));
 
         // when

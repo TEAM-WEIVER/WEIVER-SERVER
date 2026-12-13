@@ -142,7 +142,7 @@ public class ResumeItemService {
         if (scope.isMaster()) {
             return resumeService.getOrCreateMaster(applicantProvider.findByPublicId(scope.applicantPublicId()));
         }
-        return resumeService.requireApplicationResume(scope.applicantPublicId(), scope.postingPublicId());
+        return resumeService.requireApplicationResumeForUpdate(scope.applicantPublicId(), scope.postingPublicId());
     }
 
     /** 수정·삭제 대상. 마스터가 없으면 만들지 않고 그 항목이 없는 것으로 답한다. */
@@ -151,6 +151,6 @@ public class ResumeItemService {
             return resumeService.findMaster(applicantProvider.findByPublicId(scope.applicantPublicId()))
                     .orElseThrow(() -> new BusinessException(itemNotFound));
         }
-        return resumeService.requireApplicationResume(scope.applicantPublicId(), scope.postingPublicId());
+        return resumeService.requireApplicationResumeForUpdate(scope.applicantPublicId(), scope.postingPublicId());
     }
 }
