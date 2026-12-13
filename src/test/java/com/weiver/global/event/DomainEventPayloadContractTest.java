@@ -22,6 +22,9 @@ import com.weiver.interview.event.dto.InterviewTranscriptSaveRequestedData;
 import com.weiver.interview.event.dto.InterviewTranscriptSavedData;
 import com.weiver.jobposting.event.dto.JdAnalysisCompletedData;
 import com.weiver.jobposting.event.dto.JdAnalysisRequestedData;
+import com.weiver.jobposting.event.dto.PostingJdAnalysisCompletedData;
+import com.weiver.jobposting.event.dto.PostingJdAnalysisRequestedData;
+import com.weiver.global.event.util.EventRoutingKeys;
 import com.weiver.matching.event.dto.MatchingCompletedData;
 import com.weiver.matching.event.dto.MatchingRequestedData;
 import org.junit.jupiter.api.DisplayName;
@@ -41,6 +44,36 @@ class DomainEventPayloadContractTest {
     private final ObjectMapper objectMapper = new ObjectMapper()
             .findAndRegisterModules()
             .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+
+    @Test
+    void postingJdContract() throws Exception {
+        assertThat(EventRoutingKeys.from(EventType.POSTING_JD_ANALYSIS_REQUESTED))
+                .isEqualTo("posting.jd.analysis.requested");
+        assertThat(EventRoutingKeys.from(EventType.POSTING_JD_ANALYSIS_COMPLETED))
+                .isEqualTo("posting.jd.analysis.completed");
+        JsonNode request = objectMapper.readTree(objectMapper.writeValueAsBytes(
+                new PostingJdAnalysisRequestedData(1L, "p", "회사", "직무", "본문")));
+        assertThat(request).isEqualTo(objectMapper.readTree("""
+                {"applicant_id":1,"posting_public_id":"p","company_name":"회사","position_name":"직무","description":"본문"}
+                """));
+        var data = objectMapper.readValue("""
+                {"applicant_id":1,"posting_public_id":"p","outcome":"SUCCEEDED","jd_status":"OK",
+                 "job":"기획","role":"제품","experience_level":{"type":"MIN","min_years":2},
+                 "responsibilities":["기획"],"requirements":[{"requirement_id":"r","kind":"필수","text":"문서","skills":[]}],
+                 "tech_stack":[{"skill":"SQL","level":"중"}],
+                 "culture_signals":[{"text":"협업","source":"홈페이지","source_url":"https://example.org"}]}
+                """, PostingJdAnalysisCompletedData.class);
+        assertThat(data.experienceLevel().minYears()).isEqualTo(2);
+        assertThat(data.requirements().getFirst().requirementId()).isEqualTo("r");
+        assertThat(data.techStack().getFirst().skill()).isEqualTo("SQL");
+        assertThat(data.cultureSignals().getFirst().sourceUrl()).isEqualTo("https://example.org");
+        UUID id = UUID.randomUUID();
+        JsonNode legacy = objectMapper.valueToTree(new InterviewReportRequestedData(1L, null, id));
+        assertThat(legacy.get("posting_public_id").isNull()).isTrue();
+        JsonNode question = objectMapper.valueToTree(new InterviewQuestionRequestedData(
+                1L, "이름", null, id, null, 1, "직군", "직무", null));
+        assertThat(question.get("posting_public_id").isNull()).isTrue();
+    }
 
     @Test
     @DisplayName("공통 이벤트 envelope를 snake_case 계약으로 직렬화한다")
@@ -141,10 +174,11 @@ class DomainEventPayloadContractTest {
 
         UUID sessionId = UUID.fromString("550e8400-e29b-41d4-a716-446655440000");
         JsonNode question = objectMapper.valueToTree(new InterviewQuestionRequestedData(
-                1L, "홍길동", sessionId, null, 1, "DEVELOPER", "BACKEND",
+                1L, "홍길동", "posting", sessionId, null, 1, "DEVELOPER", "BACKEND",
                 new InterviewQuestionRequestedData.LastInterviewData(null, null)
         ));
         assertThat(question.get("interview_session_id").asText()).isEqualTo(sessionId.toString());
+        assertThat(question.get("posting_public_id").asText()).isEqualTo("posting");
         assertThat(question.get("last_question_code").isNull()).isTrue();
         assertThat(question.get("last_interview").get("question").isNull()).isTrue();
 
@@ -163,7 +197,8 @@ class DomainEventPayloadContractTest {
         assertThat(transcript.get("culture_interview").get("turns").get(0).get("answer").asText())
                 .isEqualTo("컬처 답변");
 
-        JsonNode report = objectMapper.valueToTree(new InterviewReportRequestedData(1L, sessionId));
+        JsonNode report = objectMapper.valueToTree(new InterviewReportRequestedData(1L, "posting", sessionId));
+        assertThat(report.get("posting_public_id").asText()).isEqualTo("posting");
         assertThat(report.get("applicant_id").asLong()).isEqualTo(1L);
         assertThat(report.get("interview_session_id").asText()).isEqualTo(sessionId.toString());
     }

@@ -21,6 +21,7 @@ import com.weiver.global.security.handler.SecurityErrorResponseWriter;
 import com.weiver.global.security.jwt.BearerTokenResolver;
 import com.weiver.global.security.jwt.JwtAuthenticationFilter;
 import com.weiver.global.security.jwt.JwtTokenProvider;
+import com.weiver.global.event.publisher.DomainEventPublisher;
 import com.weiver.global.security.jwt.repository.BlacklistTokenRepository;
 import com.weiver.global.security.jwt.repository.TokenVersionRepository;
 import com.weiver.interview.domain.InterviewSession;
@@ -29,6 +30,7 @@ import com.weiver.jobposting.domain.ApplicantJobPosting;
 import com.weiver.jobposting.dto.request.ApplicantJobPostingUpdateRequestDTO;
 import com.weiver.jobposting.event.PostingJdInput;
 import com.weiver.jobposting.service.ApplicantJobPostingService;
+import com.weiver.jobposting.service.PostingJdAnalysisService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -47,6 +49,7 @@ import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 import org.springframework.http.*;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.amqp.AmqpException;
 import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.RestController;
@@ -63,6 +66,9 @@ import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verify;
 
 @SpringBootTest(classes = ApplicantJobPostingHttpTest.HttpTestConfig.class,
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
@@ -96,7 +102,7 @@ class ApplicantJobPostingHttpTest {
     @ComponentScan(basePackages = "com.weiver.auth.controller", useDefaultFilters = false,
             includeFilters = @ComponentScan.Filter(type = FilterType.REGEX,
                     pattern = "com[.]weiver[.]auth[.]controller[.]CompanyAuthController"))
-    @Import({ApplicantJobPostingService.class, ApplicantProvider.class, CommittedInputs.class,
+    @Import({ApplicantJobPostingService.class, PostingJdAnalysisService.class, ApplicantProvider.class, CommittedInputs.class,
             GlobalExceptionHandler.class, CookieProvider.class,
             JpaAuditingConfig.class, QueryDslConfig.class, SecurityConfig.class, CorsConfig.class,
             SwaggerConfig.class, CsrfCookieFilter.class, JwtAuthenticationFilter.class, JwtTokenProvider.class,
@@ -141,11 +147,30 @@ class ApplicantJobPostingHttpTest {
     private JwtTokenProvider tokens;
 
     @MockitoBean
+    private DomainEventPublisher publisher;
+
+    @MockitoBean
     private BlacklistTokenRepository blacklist;
 
     @MockitoBean
     private TokenVersionRepository tokenVersions;
 
+
+    @Test
+    @DisplayName("커밋 후 JD 발행이 실패해도 등록한 공고의 201 응답과 요청 이력을 보존한다")
+    void preservesCreatedPostingOnSendFailure() {
+        Applicant owner = applicants.save(Applicant.builder().email("jd-send@example.test").build());
+        HttpHeaders headers = authHeaders(owner.getPublicId(), UserRole.APPLICANT);
+        doThrow(new AmqpException("전송 실패")).when(publisher).publish(any());
+
+        String id = createdId(post(headers, """
+                {"companyName":"회사","positionName":"개발","description":"공고"}
+                """));
+
+        verify(publisher).publish(any());
+        assertThat(get(headers, POSTINGS + "/" + id + "/jd-analysis").getBody()
+                .at("/data/status").asText()).isEqualTo("REQUESTED");
+    }
 
     @Test
     @DisplayName("실제 HTTP와 PostgreSQL에서 URL 없는 등록, 공고별 상세 및 소유자 격리를 확인한다")

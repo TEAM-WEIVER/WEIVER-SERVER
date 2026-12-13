@@ -217,13 +217,16 @@ EventEnvelope.result (EventType.MATCHING_COMPLETED, data, eventId, correlationId
 
 ```
 APPLICANT_PROFILE_CHANGED / APPLICANT_PROFILE_SYNC_COMPLETED   프로필 동기화
-JD_ANALYSIS_REQUESTED     / JD_ANALYSIS_COMPLETED              JD 분석
+JD_ANALYSIS_REQUESTED     / JD_ANALYSIS_COMPLETED              기존 기업 JD 분석
+POSTING_JD_ANALYSIS_REQUESTED / POSTING_JD_ANALYSIS_COMPLETED  지원 공고 JD 분석
 APPLICANT_ANALYSIS_REQUESTED / APPLICANT_ANALYSIS_COMPLETED    지원자 분석
 MATCHING_REQUESTED        / MATCHING_COMPLETED                 매칭
 INTERVIEW_QUESTION_REQUESTED / INTERVIEW_QUESTION_GENERATED    면접 질문 생성
 INTERVIEW_TRANSCRIPT_SAVE_REQUESTED / INTERVIEW_TRANSCRIPT_SAVED  면접 스크립트 저장
 INTERVIEW_REPORT_REQUESTED / INTERVIEW_REPORT_COMPLETED        면접 리포트 생성
 ```
+
+지원 공고 JD 요청은 등록·분석 입력 변경 트랜잭션에서 요청 ID와 JD 버전을 저장한 뒤 커밋 후 발행한다. 완료 시 correlation_id와 현재 버전을 대조한다. 질문과 리포트 요청의 posting_public_id는 세션에 연결된 공고의 공개 ID이며 과거 공고 없는 세션에서는 null이다.
 
 ### 5.4 발행 — `*EventService` → `DomainEventPublisher`
 

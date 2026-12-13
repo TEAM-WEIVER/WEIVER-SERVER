@@ -96,7 +96,7 @@ public class ApplicantJobPostingController {
                 service.updateNote(requireApplicant(principal), postingPublicId, request)));
     }
 
-    private String requireApplicant(AuthenticatedPrincipal principal) {
+    static String requireApplicant(AuthenticatedPrincipal principal) {
         if (principal == null) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED);
         }

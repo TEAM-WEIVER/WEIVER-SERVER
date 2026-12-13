@@ -26,6 +26,17 @@ public interface ApplicantJobPostingRepository extends JpaRepository<ApplicantJo
     Optional<ApplicantJobPosting> findOwnedForUpdate(
             @Param("publicId") String publicId, @Param("applicantPublicId") String applicantPublicId);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            select p from ApplicantJobPosting p
+            where p.publicId = :publicId and exists (
+                select 1 from Applicant a
+                where a = p.applicant and a.applicantId = :applicantId and a.deleted = false
+            )
+            """)
+    Optional<ApplicantJobPosting> findForAnalysisUpdate(
+            @Param("publicId") String publicId, @Param("applicantId") Long applicantId);
+
     List<ApplicantJobPosting> findAllByApplicant_PublicIdAndApplicant_DeletedFalseOrderByJobPostingIdDesc(
             String applicantPublicId);
 

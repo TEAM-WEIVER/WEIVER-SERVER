@@ -11,6 +11,9 @@ public record InterviewQuestionRequestedData(
         @JsonProperty("applicant_name")
         String applicantName,
 
+        @JsonProperty("posting_public_id")
+        String postingPublicId,
+
         @JsonProperty("interview_session_id")
         UUID interviewSessionId,
 

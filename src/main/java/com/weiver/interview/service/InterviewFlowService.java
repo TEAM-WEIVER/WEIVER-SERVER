@@ -416,6 +416,7 @@ public class InterviewFlowService {
         InterviewQuestionRequestedData data = new InterviewQuestionRequestedData(
                 applicant.getApplicantId(),
                 applicant.getName(),
+                postingPublicId(session),
                 session.getInterviewSessionId(),
                 lastTurn != null ? lastTurn.questionCode() : null,
                 nextSequence,
@@ -462,12 +463,17 @@ public class InterviewFlowService {
         ));
     }
 
+    private String postingPublicId(InterviewSession session) {
+        return session.getJobPosting() == null ? null : session.getJobPosting().getPublicId();
+    }
+
     /**
      * 저장된 transcript를 기반으로 AI 서버에 최종 리포트 생성을 요청한다.
      */
     private void publishReportRequested(InterviewSession session) {
         InterviewReportRequestedData data = new InterviewReportRequestedData(
                 session.getApplicant().getApplicantId(),
+                postingPublicId(session),
                 session.getInterviewSessionId()
         );
 
