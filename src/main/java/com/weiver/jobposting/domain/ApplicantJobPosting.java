@@ -4,6 +4,7 @@ import com.weiver.applicant.domain.Applicant;
 import com.weiver.global.common.BaseTimeEntity;
 import jakarta.persistence.*;
 import lombok.*;
+import org.hibernate.annotations.ColumnDefault;
 
 import java.util.UUID;
 
@@ -40,6 +41,26 @@ public class ApplicantJobPosting extends BaseTimeEntity {
 
     @Column(name = "url", columnDefinition = "TEXT")
     private String url;
+
+    @Builder.Default
+    @ColumnDefault("1")
+    @Column(name = "jd_version", nullable = false)
+    private int jdVersion = 1;
+
+    /** URL과 노트는 JD 분석 입력에 포함되지 않는다. 한 번의 수정에서는 버전을 최대 한 번 올린다. */
+    public boolean update(String companyName, String positionName, String description, String url) {
+        boolean jdChanged = !this.companyName.equals(companyName)
+                || !this.positionName.equals(positionName)
+                || !this.description.equals(description);
+        this.companyName = companyName;
+        this.positionName = positionName;
+        this.description = description;
+        this.url = url;
+        if (jdChanged) {
+            jdVersion++;
+        }
+        return jdChanged;
+    }
 
     /** 구직자 본인이 이 공고에 남기는 메모(#246). 공고당 하나이며 비어 있으면 NULL이다. */
     @Column(name = "note", columnDefinition = "TEXT")

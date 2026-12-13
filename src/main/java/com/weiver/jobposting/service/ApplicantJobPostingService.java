@@ -6,11 +6,15 @@ import com.weiver.global.exception.ErrorCode;
 import com.weiver.jobposting.domain.ApplicantJobPosting;
 import com.weiver.jobposting.dto.request.ApplicantJobPostingNoteRequestDTO;
 import com.weiver.jobposting.dto.request.ApplicantJobPostingRequestDTO;
+import com.weiver.jobposting.dto.request.ApplicantJobPostingUpdateRequestDTO;
 import com.weiver.jobposting.dto.response.ApplicantJobPostingCreatedResponseDTO;
 import com.weiver.jobposting.dto.response.ApplicantJobPostingNoteResponseDTO;
 import com.weiver.jobposting.dto.response.ApplicantJobPostingResponseDTO;
+import com.weiver.jobposting.dto.response.ApplicantJobPostingUpdatedResponseDTO;
+import com.weiver.jobposting.event.PostingJdInput;
 import com.weiver.jobposting.repository.ApplicantJobPostingRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -25,12 +29,29 @@ public class ApplicantJobPostingService {
     private final ApplicantJobPostingRepository repository;
 
     private final ApplicantProvider applicantProvider;
+    private final ApplicationEventPublisher events;
 
     @Transactional
     public ApplicantJobPostingCreatedResponseDTO create(String applicantPublicId, ApplicantJobPostingRequestDTO request) {
         ApplicantJobPosting posting = repository.save(
                 request.toEntity(applicantProvider.findByPublicId(applicantPublicId)));
+        events.publishEvent(PostingJdInput.from(posting));
         return new ApplicantJobPostingCreatedResponseDTO(posting.getPublicId());
+    }
+
+    @Transactional
+    public ApplicantJobPostingUpdatedResponseDTO update(
+            String applicantPublicId, String postingPublicId, ApplicantJobPostingUpdateRequestDTO request) {
+        ApplicantJobPosting posting = requireOwnedPostingForUpdate(applicantPublicId, postingPublicId);
+        boolean jdChanged = posting.update(
+                request.companyName() == null ? posting.getCompanyName() : request.companyName(),
+                request.positionName() == null ? posting.getPositionName() : request.positionName(),
+                request.description() == null ? posting.getDescription() : request.description(),
+                request.urlProvided() ? request.url() : posting.getUrl());
+        if (jdChanged) {
+            events.publishEvent(PostingJdInput.from(posting));
+        }
+        return new ApplicantJobPostingUpdatedResponseDTO(posting.getPublicId(), posting.getJdVersion());
     }
 
     public List<ApplicantJobPostingResponseDTO> list(String applicantPublicId) {
@@ -53,7 +74,7 @@ public class ApplicantJobPostingService {
     @Transactional
     public ApplicantJobPostingNoteResponseDTO updateNote(
             String applicantPublicId, String postingPublicId, ApplicantJobPostingNoteRequestDTO request) {
-        ApplicantJobPosting posting = requireOwnedPosting(applicantPublicId, postingPublicId);
+        ApplicantJobPosting posting = requireOwnedPostingForUpdate(applicantPublicId, postingPublicId);
         posting.updateNote(request.note());
         return ApplicantJobPostingNoteResponseDTO.from(posting);
     }
@@ -65,8 +86,8 @@ public class ApplicantJobPostingService {
 
     @Transactional(propagation = Propagation.MANDATORY)
     public ApplicantJobPosting requireOwnedPostingForUpdate(String applicantPublicId, String postingPublicId) {
-        ApplicantJobPosting posting = requireOwnedPosting(applicantPublicId, postingPublicId);
-        return repository.findLockedByJobPostingId(posting.getJobPostingId())
+        // 일반 조회로 먼저 읽으면 잠금 대기 전에 읽은 값이 영속성 컨텍스트에 남을 수 있다.
+        return repository.findOwnedForUpdate(postingPublicId, applicantPublicId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.JOB_POSTING_NOT_FOUND));
     }
 

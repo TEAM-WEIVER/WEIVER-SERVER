@@ -46,7 +46,7 @@ class ApplicantJobPostingServiceTest {
     void updateNote_ReplacesNote() {
         // given
         ApplicantJobPosting posting = posting("이전 노트");
-        givenOwnedPosting(posting);
+        givenLockedPosting(posting);
 
         // when
         String saved = service.updateNote(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID,
@@ -62,7 +62,7 @@ class ApplicantJobPostingServiceTest {
     void updateNote_ClearsWhenBlank() {
         // given
         ApplicantJobPosting posting = posting("이전 노트");
-        givenOwnedPosting(posting);
+        givenLockedPosting(posting);
 
         // when
         service.updateNote(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID, new ApplicantJobPostingNoteRequestDTO("   "));
@@ -76,7 +76,7 @@ class ApplicantJobPostingServiceTest {
     void updateNote_ClearsWhenNull() {
         // given
         ApplicantJobPosting posting = posting("이전 노트");
-        givenOwnedPosting(posting);
+        givenLockedPosting(posting);
 
         // when
         service.updateNote(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID, new ApplicantJobPostingNoteRequestDTO(null));
@@ -102,6 +102,10 @@ class ApplicantJobPostingServiceTest {
                 .isInstanceOf(BusinessException.class)
                 .extracting("code")
                 .isEqualTo(ErrorCode.JOB_POSTING_NOT_FOUND);
+    }
+
+    private void givenLockedPosting(ApplicantJobPosting posting) {
+        given(repository.findOwnedForUpdate(POSTING_PUBLIC_ID, APPLICANT_PUBLIC_ID)).willReturn(Optional.of(posting));
     }
 
     private void givenOwnedPosting(ApplicantJobPosting posting) {
