@@ -7,9 +7,11 @@ import com.weiver.global.exception.ErrorCode;
 import com.weiver.global.security.principal.AuthenticatedPrincipal;
 import com.weiver.jobposting.dto.request.ApplicantJobPostingNoteRequestDTO;
 import com.weiver.jobposting.dto.request.ApplicantJobPostingRequestDTO;
+import com.weiver.jobposting.dto.request.ApplicantJobPostingUpdateRequestDTO;
 import com.weiver.jobposting.dto.response.ApplicantJobPostingCreatedResponseDTO;
 import com.weiver.jobposting.dto.response.ApplicantJobPostingNoteResponseDTO;
 import com.weiver.jobposting.dto.response.ApplicantJobPostingResponseDTO;
+import com.weiver.jobposting.dto.response.ApplicantJobPostingUpdatedResponseDTO;
 import com.weiver.jobposting.service.ApplicantJobPostingService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -42,6 +44,18 @@ public class ApplicantJobPostingController {
         ApplicantJobPostingCreatedResponseDTO response = service.create(requireApplicant(principal), request);
         return ResponseEntity.created(URI.create("/api/job-postings/" + response.postingPublicId()))
                 .body(ApiResponse.created(response, "지원 공고가 등록되었습니다."));
+    }
+
+    @Operation(summary = "내 지원 공고 수정",
+            description = "생략한 항목은 유지하고 URL만 null로 삭제할 수 있습니다. "
+                    + "회사명·포지션명·본문이 변경되면 JD 버전이 한 번 증가합니다.")
+    @PatchMapping(value = "/{postingPublicId:" + PUBLIC_ID_PATTERN + "}", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<ApiResponse<ApplicantJobPostingUpdatedResponseDTO>> update(
+            @AuthenticationPrincipal AuthenticatedPrincipal principal,
+            @PathVariable String postingPublicId,
+            @RequestBody @Valid ApplicantJobPostingUpdateRequestDTO request) {
+        return ResponseEntity.ok(ApiResponse.success(
+                service.update(requireApplicant(principal), postingPublicId, request)));
     }
 
     @Operation(summary = "내 지원 공고 목록")

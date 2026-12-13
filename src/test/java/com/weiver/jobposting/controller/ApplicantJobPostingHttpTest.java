@@ -1,7 +1,11 @@
 package com.weiver.jobposting.controller;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.weiver.analysis.domain.DetailAnalysisReport;
+import com.weiver.analysis.repository.DetailAnalysisReportRepository;
 import com.weiver.applicant.domain.Applicant;
+import com.weiver.applicant.domain.Resume;
+import com.weiver.applicant.repository.ResumeRepository;
 import com.weiver.applicant.repository.ApplicantRepository;
 import com.weiver.applicant.service.ApplicantProvider;
 import com.weiver.global.common.UserRole;
@@ -19,6 +23,11 @@ import com.weiver.global.security.jwt.JwtAuthenticationFilter;
 import com.weiver.global.security.jwt.JwtTokenProvider;
 import com.weiver.global.security.jwt.repository.BlacklistTokenRepository;
 import com.weiver.global.security.jwt.repository.TokenVersionRepository;
+import com.weiver.interview.domain.InterviewSession;
+import com.weiver.interview.repository.InterviewSessionRepository;
+import com.weiver.jobposting.domain.ApplicantJobPosting;
+import com.weiver.jobposting.dto.request.ApplicantJobPostingUpdateRequestDTO;
+import com.weiver.jobposting.event.PostingJdInput;
 import com.weiver.jobposting.service.ApplicantJobPostingService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -37,12 +46,18 @@ import org.springframework.context.annotation.Import;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 import org.springframework.http.*;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.event.TransactionalEventListener;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.RestController;
 import org.testcontainers.containers.PostgreSQLContainer;
 
 import java.net.HttpCookie;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -78,7 +93,7 @@ class ApplicantJobPostingHttpTest {
     @ComponentScan(basePackages = "com.weiver.auth.controller", useDefaultFilters = false,
             includeFilters = @ComponentScan.Filter(type = FilterType.REGEX,
                     pattern = "com[.]weiver[.]auth[.]controller[.]CompanyAuthController"))
-    @Import({ApplicantJobPostingService.class, ApplicantProvider.class,
+    @Import({ApplicantJobPostingService.class, ApplicantProvider.class, CommittedInputs.class,
             GlobalExceptionHandler.class, CookieProvider.class,
             JpaAuditingConfig.class, QueryDslConfig.class, SecurityConfig.class, CorsConfig.class,
             SwaggerConfig.class, CsrfCookieFilter.class, JwtAuthenticationFilter.class, JwtTokenProvider.class,
@@ -89,6 +104,26 @@ class ApplicantJobPostingHttpTest {
         @ServiceConnection
         PostgreSQLContainer<?> postgres() {
             return new PostgreSQLContainer<>("postgres:15-alpine");
+        }
+    }
+
+    @Autowired private ApplicantJobPostingService postings;
+    @Autowired private ResumeRepository resumes;
+    @Autowired private InterviewSessionRepository sessions;
+    @Autowired private DetailAnalysisReportRepository reports;
+    @Autowired private TransactionTemplate transactions;
+    @Autowired private CommittedInputs inputs;
+
+    static class CommittedInputs {
+        private final List<PostingJdInput> events = new CopyOnWriteArrayList<>();
+
+        @TransactionalEventListener
+        public void onCommit(PostingJdInput input) {
+            events.add(input);
+        }
+
+        List<PostingJdInput> forPosting(String id) {
+            return events.stream().filter(input -> input.postingPublicId().equals(id)).toList();
         }
     }
 
@@ -190,6 +225,10 @@ class ApplicantJobPostingHttpTest {
             assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
             JsonNode paths = response.getBody().path("paths");
             assertThat(paths.path("/api/job-postings/{postingPublicId}").has("get")).isTrue();
+            assertThat(paths.path("/api/job-postings/{postingPublicId}").has("patch")).isTrue();
+            JsonNode fields = response.getBody().at("/components/schemas/ApplicantJobPostingUpdateRequestDTO/properties");
+            assertThat(fields.has("description")).isTrue();
+            assertThat(fields.has("urlProvided")).isFalse();
             assertThat(paths.has("/api/job-postings/{jdId}")).isFalse();
         }
 
@@ -214,6 +253,142 @@ class ApplicantJobPostingHttpTest {
             assertError(http.exchange(path, HttpMethod.POST, new HttpEntity<>("{}", headers), JsonNode.class),
                     HttpStatus.NOT_FOUND, "NOT_FOUND");
         }
+    }
+
+    @Test
+    @DisplayName("공고 수정으로 이력서·면접·리포트 연결을 유지하고 분석 입력이 바뀔 때만 JD 버전을 올린다")
+    void updateKeepsHistoryAndChangesOnlyJdInputs() {
+        Applicant owner = applicants.save(Applicant.builder().email("patch-owner@example.test").build());
+        HttpHeaders auth = authHeaders(owner.getPublicId(), UserRole.APPLICANT);
+        String id = createPosting(auth);
+        ApplicantJobPosting posting = postings.requireOwnedPosting(owner.getPublicId(), id);
+        Resume resume = resumes.save(Resume.application(owner, posting));
+        InterviewSession session = sessions.save(InterviewSession.builder()
+                .applicant(owner).jobPosting(posting).quarter("2026Q4").build());
+        DetailAnalysisReport report = reports.save(DetailAnalysisReport.builder()
+                .applicant(owner).interviewSession(session).build());
+
+        assertThat(posting.getJdVersion()).isOne();
+        assertVersion(patch(auth, id, """
+                {"companyName":"회사 B","positionName":"데이터","description":"새 본문"}
+                """), id, 2);
+        assertThat(get(auth, POSTINGS + "/" + id).getBody().at("/data/url").asText()).isEqualTo("https://example.test/a");
+        assertVersion(patch(auth, id, """
+                {"description":"새 본문"}
+                """), id, 2);
+        assertVersion(patch(auth, id, """
+                {"url":"https://example.test/b"}
+                """), id, 2);
+        assertThat(get(auth, POSTINGS + "/" + id).getBody().at("/data/url").asText()).isEqualTo("https://example.test/b");
+        assertVersion(patch(auth, id, """
+                {"url":null}
+                """), id, 2);
+        assertThat(get(auth, POSTINGS + "/" + id).getBody().at("/data/url").isNull()).isTrue();
+
+        ApplicantJobPosting changed = postings.requireOwnedPosting(owner.getPublicId(), id);
+        assertThat(changed.getJobPostingId()).isEqualTo(posting.getJobPostingId());
+        assertThat(resumes.findByJobPosting(changed).orElseThrow().getResumeId()).isEqualTo(resume.getResumeId());
+        assertThat(sessions.findAllByJobPostingOrderByCreateTimeDescInterviewIdDesc(changed))
+                .extracting(InterviewSession::getInterviewSessionId).containsExactly(session.getInterviewSessionId());
+        assertThat(reports.findAllByInterviewSession_JobPosting(changed))
+                .extracting(DetailAnalysisReport::getReportId).containsExactly(report.getReportId());
+        assertThat(inputs.forPosting(id)).containsExactly(
+                new PostingJdInput(posting.getJobPostingId(), id, owner.getApplicantId(), 1, "회사 A", "백엔드", "본문"),
+                new PostingJdInput(posting.getJobPostingId(), id, owner.getApplicantId(), 2, "회사 B", "데이터", "새 본문"));
+    }
+
+    @Test
+    @DisplayName("공고 PATCH는 잘못된 입력·다른 소유자·없는 공고·기업 계정을 거절한다")
+    void rejectsInvalidPatch() {
+        Applicant owner = applicants.save(Applicant.builder().email("patch-validation@example.test").build());
+        HttpHeaders auth = authHeaders(owner.getPublicId(), UserRole.APPLICANT);
+        String id = createPosting(auth);
+        for (String invalid : List.of("{}", "{\"companyName\":null}", "{\"description\":\"   \"}",
+                "{\"positionName\":\"\"}", "{\"url\":\"bad\"}", "{\"url\":\"\"}",
+                "{\"companyName\":\"" + "가".repeat(256) + "\"}", "{\"description\":null,\"url\":null}")) {
+            assertError(patch(auth, id, invalid), HttpStatus.BAD_REQUEST, "VALIDATION_FAILED");
+        }
+        String body = "{\"description\":\"변경\"}";
+        var other = applicants.save(Applicant.builder().email("patch-other@example.test").build());
+        HttpHeaders anonymous = new HttpHeaders();
+        anonymous.putAll(auth);
+        anonymous.remove(HttpHeaders.AUTHORIZATION);
+        assertError(patch(anonymous, id, body), HttpStatus.UNAUTHORIZED, "UNAUTHORIZED");
+        assertError(patch(authHeaders(other.getPublicId(), UserRole.APPLICANT), id, body),
+                HttpStatus.NOT_FOUND, "JOB_POSTING_NOT_FOUND");
+        assertError(patch(auth, UUID.randomUUID().toString(), body), HttpStatus.NOT_FOUND, "JOB_POSTING_NOT_FOUND");
+        assertError(patch(authHeaders(UUID.randomUUID().toString(), UserRole.COMPANY), id, body),
+                HttpStatus.FORBIDDEN, "FORBIDDEN");
+        assertError(patch(auth, id, "{\"description\":123}"), HttpStatus.BAD_REQUEST, "VALIDATION_FAILED");
+        assertThat(inputs.forPosting(id)).hasSize(1);
+        assertThat(postings.requireOwnedPosting(owner.getPublicId(), id).getJdVersion()).isOne();
+    }
+
+    @Test
+    @DisplayName("공고 수정이 롤백되면 버전과 내용이 보존되고 커밋 후 분석 입력도 전달되지 않는다")
+    void rollbackDiscardsUpdate() {
+        Applicant owner = applicants.save(Applicant.builder().email("patch-rollback@example.test").build());
+        String id = createPosting(authHeaders(owner.getPublicId(), UserRole.APPLICANT));
+        var request = new ApplicantJobPostingUpdateRequestDTO(null, "데이터", null, null, false);
+        transactions.executeWithoutResult(status -> {
+            assertThat(postings.update(owner.getPublicId(), id, request).jdVersion()).isEqualTo(2);
+            status.flush();
+            status.setRollbackOnly();
+        });
+        ApplicantJobPosting result = postings.requireOwnedPosting(owner.getPublicId(), id);
+        assertThat(result.getJdVersion()).isOne();
+        assertThat(result.getPositionName()).isEqualTo("백엔드");
+        assertThat(inputs.forPosting(id)).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("회사명·본문·노트 동시 수정에서 세 값이 보존되고 JD 버전은 두 번만 증가한다")
+    void concurrentUpdatesKeepFieldsAndNote() throws Exception {
+        Applicant owner = applicants.save(Applicant.builder().email("patch-race@example.test").build());
+        HttpHeaders auth = authHeaders(owner.getPublicId(), UserRole.APPLICANT);
+        String id = createPosting(auth);
+        CyclicBarrier start = new CyclicBarrier(3);
+        try (var executor = Executors.newFixedThreadPool(3)) {
+            var name = executor.submit(() -> {
+                start.await(5, TimeUnit.SECONDS);
+                return patch(auth, id, "{\"companyName\":\"회사 C\"}");
+            });
+            var text = executor.submit(() -> {
+                start.await(5, TimeUnit.SECONDS);
+                return patch(auth, id, "{\"description\":\"변경\"}");
+            });
+            var note = executor.submit(() -> {
+                start.await(5, TimeUnit.SECONDS);
+                return http.exchange(POSTINGS + "/" + id + "/note", HttpMethod.PUT,
+                        new HttpEntity<>("{\"note\":\"메모\"}", auth), JsonNode.class);
+            });
+            assertThat(note.get(15, TimeUnit.SECONDS).getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(List.of(name.get(15, TimeUnit.SECONDS), text.get(15, TimeUnit.SECONDS)))
+                    .extracting(response -> response.getBody().at("/data/jdVersion").asInt())
+                    .containsExactlyInAnyOrder(2, 3);
+        }
+        ApplicantJobPosting result = postings.requireOwnedPosting(owner.getPublicId(), id);
+        assertThat(result.getCompanyName()).isEqualTo("회사 C");
+        assertThat(result.getDescription()).isEqualTo("변경");
+        assertThat(result.getNote()).isEqualTo("메모");
+        assertThat(result.getJdVersion()).isEqualTo(3);
+        assertThat(inputs.forPosting(id)).extracting(PostingJdInput::jdVersion).containsExactlyInAnyOrder(1, 2, 3);
+    }
+
+    private String createPosting(HttpHeaders auth) {
+        return createdId(post(auth, """
+                {"companyName":"회사 A","positionName":"백엔드","description":"본문","url":"https://example.test/a"}
+                """));
+    }
+
+    private ResponseEntity<JsonNode> patch(HttpHeaders auth, String id, String body) {
+        return http.exchange(POSTINGS + "/" + id, HttpMethod.PATCH, new HttpEntity<>(body, auth), JsonNode.class);
+    }
+
+    private void assertVersion(ResponseEntity<JsonNode> response, String id, int expected) {
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody().at("/data/postingPublicId").asText()).isEqualTo(id);
+        assertThat(response.getBody().at("/data/jdVersion").asInt()).isEqualTo(expected);
     }
 
     private HttpHeaders authHeaders(String publicId, UserRole role) {

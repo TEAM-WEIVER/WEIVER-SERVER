@@ -13,7 +13,8 @@ import java.util.Optional;
 public interface ApplicantJobPostingRepository extends JpaRepository<ApplicantJobPosting, Long> {
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
-    Optional<ApplicantJobPosting> findLockedByJobPostingId(Long jobPostingId);
+    Optional<ApplicantJobPosting> findLockedByPublicIdAndApplicant_PublicIdAndApplicant_DeletedFalse(
+            String publicId, String applicantPublicId);
 
     List<ApplicantJobPosting> findAllByApplicant_PublicIdAndApplicant_DeletedFalseOrderByJobPostingIdDesc(
             String applicantPublicId);
