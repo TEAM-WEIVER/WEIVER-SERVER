@@ -105,8 +105,7 @@ class ApplicantJobPostingServiceTest {
     }
 
     private void givenLockedPosting(ApplicantJobPosting posting) {
-        given(repository.findLockedByPublicIdAndApplicant_PublicIdAndApplicant_DeletedFalse(
-                POSTING_PUBLIC_ID, APPLICANT_PUBLIC_ID)).willReturn(Optional.of(posting));
+        given(repository.findOwnedForUpdate(POSTING_PUBLIC_ID, APPLICANT_PUBLIC_ID)).willReturn(Optional.of(posting));
     }
 
     private void givenOwnedPosting(ApplicantJobPosting posting) {

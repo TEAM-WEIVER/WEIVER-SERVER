@@ -36,9 +36,14 @@ public record ApplicantJobPostingUpdateRequestDTO(
     @AssertTrue(message = "수정할 항목을 하나 이상 입력하고 각 항목에 유효한 문자열을 입력해주세요.")
     public boolean isValidUpdate() {
         return (companyName != null || positionName != null || description != null || urlProvided)
-                && (companyName == null || !companyName.isBlank())
-                && (positionName == null || !positionName.isBlank())
-                && (description == null || !description.isBlank())
-                && (url == null || !url.isBlank());
+                && isValidText(companyName)
+                && isValidText(positionName)
+                && isValidText(description)
+                && isValidText(url);
+    }
+
+    // PostgreSQL의 varchar와 text에는 NUL 문자를 저장할 수 없다.
+    private static boolean isValidText(String value) {
+        return value == null || (!value.isBlank() && value.indexOf('\0') < 0);
     }
 }

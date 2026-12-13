@@ -87,8 +87,7 @@ public class ApplicantJobPostingService {
     @Transactional(propagation = Propagation.MANDATORY)
     public ApplicantJobPosting requireOwnedPostingForUpdate(String applicantPublicId, String postingPublicId) {
         // 일반 조회로 먼저 읽으면 잠금 대기 전에 읽은 값이 영속성 컨텍스트에 남을 수 있다.
-        return repository.findLockedByPublicIdAndApplicant_PublicIdAndApplicant_DeletedFalse(
-                        postingPublicId, applicantPublicId)
+        return repository.findOwnedForUpdate(postingPublicId, applicantPublicId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.JOB_POSTING_NOT_FOUND));
     }
 

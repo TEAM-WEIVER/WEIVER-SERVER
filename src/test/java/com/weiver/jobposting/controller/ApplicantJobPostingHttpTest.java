@@ -45,6 +45,7 @@ import org.springframework.context.annotation.FilterType;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 import org.springframework.http.*;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -52,6 +53,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.testcontainers.containers.PostgreSQLContainer;
 
 import java.net.HttpCookie;
+import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -60,6 +62,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 @SpringBootTest(classes = ApplicantJobPostingHttpTest.HttpTestConfig.class,
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
@@ -112,6 +115,7 @@ class ApplicantJobPostingHttpTest {
     @Autowired private InterviewSessionRepository sessions;
     @Autowired private DetailAnalysisReportRepository reports;
     @Autowired private TransactionTemplate transactions;
+    @Autowired private JdbcTemplate jdbc;
     @Autowired private CommittedInputs inputs;
 
     static class CommittedInputs {
@@ -373,6 +377,68 @@ class ApplicantJobPostingHttpTest {
         assertThat(result.getNote()).isEqualTo("메모");
         assertThat(result.getJdVersion()).isEqualTo(3);
         assertThat(inputs.forPosting(id)).extracting(PostingJdInput::jdVersion).containsExactlyInAnyOrder(1, 2, 3);
+    }
+
+    @Test
+    @DisplayName("PostgreSQL이 저장하지 못하는 NUL 문자는 수정 전에 거절한다")
+    void rejectsNullCharacter() {
+        Applicant owner = applicants.save(Applicant.builder().email("patch-nul@example.test").build());
+        HttpHeaders auth = authHeaders(owner.getPublicId(), UserRole.APPLICANT);
+        String id = createPosting(auth);
+        for (String field : List.of("companyName", "positionName", "description", "url")) {
+            String body = "{\"" + field + "\":\"https://example.test/a\\u0000b\"}";
+            assertError(patch(auth, id, body), HttpStatus.BAD_REQUEST, "VALIDATION_FAILED");
+        }
+        assertThat(postings.requireOwnedPosting(owner.getPublicId(), id).getJdVersion()).isOne();
+        assertThat(inputs.forPosting(id)).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("공고 수정 잠금은 같은 지원자의 다른 공고 수정을 막지 않는다")
+    void otherPostingDoesNotWait() {
+        Applicant owner = applicants.save(Applicant.builder().email("patch-independent@example.test").build());
+        HttpHeaders auth = authHeaders(owner.getPublicId(), UserRole.APPLICANT);
+        String first = createPosting(auth);
+        String second = createPosting(auth);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            transactions.executeWithoutResult(status -> {
+                postings.requireOwnedPostingForUpdate(owner.getPublicId(), first);
+                var update = executor.submit(() -> patch(auth, second, "{\"description\":\"변경\"}"));
+                await().atMost(Duration.ofSeconds(5)).until(update::isDone);
+                assertVersion(update.resultNow(), second, 2);
+            });
+        }
+    }
+
+    @Test
+    @DisplayName("같은 공고는 첫 수정의 커밋을 기다리고 변경된 내용과 버전을 이어받는다")
+    void waitsForCommittedPosting() throws Exception {
+        Applicant owner = applicants.save(Applicant.builder().email("patch-wait@example.test").build());
+        HttpHeaders auth = authHeaders(owner.getPublicId(), UserRole.APPLICANT);
+        String id = createPosting(auth);
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var pending = transactions.execute(status -> {
+                postings.update(owner.getPublicId(), id,
+                        new ApplicantJobPostingUpdateRequestDTO("회사 B", null, null, null, false));
+                Integer blocker = jdbc.queryForObject("select pg_backend_pid()", Integer.class);
+                var update = executor.submit(() -> patch(auth, id, "{\"description\":\"변경\"}"));
+                await().atMost(Duration.ofSeconds(8)).until(() -> Boolean.TRUE.equals(jdbc.queryForObject("""
+                        select exists (
+                            select 1 from pg_stat_activity
+                            where wait_event_type = 'Lock'
+                              and ? = any(pg_blocking_pids(pid))
+                              and query like '%from applicant_job_postings%'
+                              and query like '%for %update%'
+                        )
+                        """, Boolean.class, blocker)));
+                assertThat(update.isDone()).isFalse();
+                return update;
+            });
+            assertVersion(pending.get(15, TimeUnit.SECONDS), id, 3);
+        }
+        ApplicantJobPosting result = postings.requireOwnedPosting(owner.getPublicId(), id);
+        assertThat(result.getCompanyName()).isEqualTo("회사 B");
+        assertThat(result.getDescription()).isEqualTo("변경");
     }
 
     private String createPosting(HttpHeaders auth) {
