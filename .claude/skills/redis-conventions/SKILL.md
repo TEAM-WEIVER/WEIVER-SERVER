@@ -119,11 +119,13 @@ redisTemplate.opsForValue().set(key, code, Duration.ofMinutes(5));              
   ```java
   redisTemplate.opsForValue().getAndDelete(generateVerifiedTokenKey(token));
   ```
-- 탈퇴·비밀번호 변경(`ApplicantAuthService.invalidateSessions`)과 리프레시 토큰 재사용 감지는
-  `token-version`을 `increment`해서 기존 토큰을 한 번에 무효화한다
+- 탈퇴·비밀번호 변경(`ApplicantAuthService.invalidateSessions`), 로그아웃(`AuthServiceImpl.logout`),
+  리프레시 토큰 재사용 감지는 `token-version`을 `increment`해서 기존 토큰을 한 번에 무효화한다
   (`JwtAuthenticationFilter`가 토큰의 `tokenVersion`과 현재 버전을 비교. STOMP는
   `WebSocketAuthChannelInterceptor`가 `CONNECT`와 매 메시지 전송·`SUBSCRIBE`에서 비교).
-  로그아웃은 버전을 올리지 않고 액세스 토큰을 블랙리스트에 넣는다.
+  순서는 셋 다 리프레시 토큰 삭제 → 버전 증가다(#249).
+  로그아웃은 그 요청의 액세스 토큰도 블랙리스트에 넣는다. 버전이 계정의 모든 토큰에 걸리므로 로그아웃하면
+  다른 탭·기기도 함께 끊긴다(#258). 무효 토큰으로 들어온 로그아웃은 클레임을 믿을 수 없어 아무것도 바꾸지 않는다.
 
 ---
 

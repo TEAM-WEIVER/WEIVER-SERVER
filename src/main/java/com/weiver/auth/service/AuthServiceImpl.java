@@ -45,7 +45,11 @@ public class AuthServiceImpl implements AuthService {
         }
 
         blacklistTokenRepository.save(accessToken, ttlMillis);
+        // 토큰 버전을 올려 이 계정의 모든 토큰을 끊는다. 다른 탭·기기, 재발급 전 액세스 토큰,
+        // 이미 연결된 STOMP 세션(메시지마다 버전 재검사)까지 막는다(#258).
+        // 순서는 ApplicantAuthService.invalidateSessions와 같이 리프레시 삭제 → 버전 증가다(#249).
         refreshTokenRepository.deleteByPublicId(publicId, userRole);
+        tokenVersionRepository.increaseVersion(publicId, userRole);
     }
 
     @Override
