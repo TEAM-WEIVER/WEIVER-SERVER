@@ -18,4 +18,10 @@ public interface PostingJdAnalysisRepository extends JpaRepository<PostingJdAnal
               and a.jdVersion = p.jdVersion and a.status = SUCCEEDED
             """)
     Optional<PostingJdAnalysis> findCurrent(@Param("postingId") Long postingId, @Param("jdVersion") int jdVersion);
+
+    /** 공고에 해당 상태의 JD 분석 행이 하나라도 있는지. SUCCEEDED로 부르면 JD 단계 완료 여부다(버전 무관). */
+    boolean existsByPosting_JobPostingIdAndStatus(Long postingId, PostingJdAnalysis.Status status);
+
+    /** 공고의 가장 최근 JD 분석 요청 행(PK 내림차순). */
+    Optional<PostingJdAnalysis> findFirstByPosting_JobPostingIdOrderByJdAnalysisIdDesc(Long postingId);
 }

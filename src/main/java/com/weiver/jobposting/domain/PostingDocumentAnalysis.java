@@ -12,7 +12,8 @@ import java.util.Objects;
  * 공고별 지원 서류 분석(②) 요청 1건. 같은 공고의 JD 버전과 서류 제출본 버전을 한 조합으로 묶는다.
  *
  * <p>JD 결과를 기다리는 동안에는 행이 없다. 실제로 요청을 발행할 때 REQUESTED로 만든다. 결과 반영(#260)은
- * {@link #markSucceeded}·{@link #markFailed}로 하고, 회신은 {@link #isResultOf}로 요청 event_id와 대조한다.
+ * {@link #markSucceeded}·{@link #markFailed}로 하고, AI 성공 회신을 서버가 인정하지 않으면 {@link #rejectSuccess}로
+ * FAILED에 둔다. 회신은 요청 event_id로 찾는다.
  *
  * <p>제출본과는 (job_posting_id, submission_version), JD 분석과는 (job_posting_id, jd_version) 복합 FK로 이어
  * 다른 공고의 제출본이나 없는 JD 버전과 묶이지 않게 한다. 두 연관은 PK가 아닌 유일키를 참조하므로 LAZY로 적어도
@@ -42,6 +43,9 @@ import java.util.Objects;
         )
 )
 public class PostingDocumentAnalysis extends BaseTimeEntity {
+
+    /** AI 성공 회신을 서버가 인정하지 않았을 때 error_stage에 넣는 값. */
+    public static final String RESULT_ACCEPTANCE_STAGE = "RESULT_ACCEPTANCE";
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -105,11 +109,11 @@ public class PostingDocumentAnalysis extends BaseTimeEntity {
     @Column(name = "portfolio_issue", length = 50)
     private String portfolioIssue;
 
-    /** AI가 회신한 error.stage 원문. */
+    /** AI가 회신한 error.stage 원문, 또는 서버 판정이면 stage=RESULT_ACCEPTANCE. */
     @Column(name = "error_stage", length = 50)
     private String errorStage;
 
-    /** AI가 회신한 error.code 원문. */
+    /** AI가 회신한 error.code 원문, 또는 서버 판정이면 거절 사유 코드(stage=RESULT_ACCEPTANCE일 때). */
     @Column(name = "error_code", length = 50)
     private String errorCode;
 
@@ -196,6 +200,28 @@ public class PostingDocumentAnalysis extends BaseTimeEntity {
         this.portfolioStatus = portfolioStatus;
         this.portfolioIssue = portfolioIssue;
         this.finishedAt = Objects.requireNonNull(finishedAt, "finishedAt must not be null");
+    }
+
+    /**
+     * AI 성공 회신을 서버가 인정하지 않아 FAILED로 둔다. error_stage는 RESULT_ACCEPTANCE, error_code는 거절 사유다.
+     * AI가 보낸 job·role·portfolio 값은 원문 그대로 보존하되, 이 행은 면접에 쓰지 않는다.
+     */
+    public void rejectSuccess(String reasonCode, String job, String role, String portfolioStatus,
+                              String portfolioIssue, OffsetDateTime finishedAt) {
+        requireRequested();
+        this.status = PostingDocumentAnalysisStatus.FAILED;
+        this.errorStage = RESULT_ACCEPTANCE_STAGE;
+        this.errorCode = Objects.requireNonNull(reasonCode, "reasonCode must not be null");
+        this.job = job;
+        this.role = role;
+        this.portfolioStatus = portfolioStatus;
+        this.portfolioIssue = portfolioIssue;
+        this.finishedAt = Objects.requireNonNull(finishedAt, "finishedAt must not be null");
+    }
+
+    /** 서버가 성공 회신을 거절해 실패한 행인지. */
+    public boolean isRejectedOnAcceptance() {
+        return status == PostingDocumentAnalysisStatus.FAILED && RESULT_ACCEPTANCE_STAGE.equals(errorStage);
     }
 
     private void requireRequested() {
