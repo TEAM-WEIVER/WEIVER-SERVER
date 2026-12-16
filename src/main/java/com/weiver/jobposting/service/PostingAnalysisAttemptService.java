@@ -3,7 +3,6 @@ package com.weiver.jobposting.service;
 import com.weiver.jobposting.domain.ApplicantJobPosting;
 import com.weiver.jobposting.domain.PostingAnalysisAttempt;
 import com.weiver.jobposting.domain.PostingAnalysisAttempt.Stage;
-import com.weiver.jobposting.domain.PostingDocumentAnalysis;
 import com.weiver.jobposting.domain.PostingJdAnalysis;
 import com.weiver.jobposting.repository.ApplicantJobPostingRepository;
 import com.weiver.jobposting.repository.PostingAnalysisAttemptRepository;
@@ -12,6 +11,7 @@ import com.weiver.jobposting.repository.PostingDocumentSubmissionRepository;
 import com.weiver.jobposting.repository.PostingJdAnalysisRepository;
 import com.weiver.jobposting.type.PostingDocumentAnalysisStatus;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -33,14 +33,7 @@ public class PostingAnalysisAttemptService {
     /** 시도 이력이 없는 기존 성공 건은 입력 행의 최초 요청 ID를 쓴다. */
     @Transactional(readOnly = true)
     public Optional<String> acceptedEventId(Long postingId, Stage stage) {
-        return attempts.findByPostingIdAndStageAndAcceptedTrue(postingId, stage)
-                .map(PostingAnalysisAttempt::getEventId)
-                .or(() -> switch (stage) {
-                    case JD -> jdAnalyses.findFirstByPosting_JobPostingIdAndStatusOrderByFinishedAtAscJdAnalysisIdAsc(
-                            postingId, PostingJdAnalysis.Status.SUCCEEDED).map(PostingJdAnalysis::getEventId);
-                    case DOCUMENT -> documents.findFirstByJobPosting_JobPostingIdAndStatusOrderByFinishedAtAscDocumentAnalysisIdAsc(
-                            postingId, PostingDocumentAnalysisStatus.SUCCEEDED).map(PostingDocumentAnalysis::getEventId);
-                });
+        return attempts.findAcceptedEventId(postingId, stage.name());
     }
 
     /** 실패가 확정된 현행 입력만 다시 연다. 호출자는 같은 트랜잭션에서 반환된 요청의 커밋 후 발행을 등록한다. */
@@ -51,6 +44,10 @@ public class PostingAnalysisAttemptService {
         var posting = postings.findForAnalysisUpdate(postingPublicId, applicantId).orElse(null);
         if (posting == null || acceptedEventId(posting.getJobPostingId(), stage).isPresent()) {
             return Optional.empty();
+        }
+        // 이력이 없는 기존 입력의 회신도 원래 요청에 도착해야 한다.
+        if (attempts.existsInputEventId(eventId)) {
+            throw new DataIntegrityViolationException("이미 분석 입력에 사용된 요청 ID입니다.");
         }
         return switch (stage) {
             case JD -> retryJd(posting, eventId, requestedAt);
@@ -85,6 +82,9 @@ public class PostingAnalysisAttemptService {
             var original = PostingAnalysisAttempt.first(document);
             original.finishDocument(document);
             attempts.save(original);
+        } else if (document.isRejectedOnAcceptance()) {
+            attempts.findFirstByPostingIdAndStageOrderByAttemptIdDesc(id, Stage.DOCUMENT)
+                    .ifPresent(previous -> previous.restoreRejectedReply(document));
         }
         return Optional.of(attempts.save(PostingAnalysisAttempt.retry(document, eventId, at)));
     }

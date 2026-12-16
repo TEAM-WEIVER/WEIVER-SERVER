@@ -73,6 +73,10 @@ public class PostingAnalysisAttempt {
     private OffsetDateTime finishedAt;
     private String errorStage;
     private String errorCode;
+    @Column(length = 50)
+    private String job;
+    @Column(length = 50)
+    private String role;
     private String portfolioIssue;
     private String portfolioStatus;
 
@@ -136,8 +140,26 @@ public class PostingAnalysisAttempt {
         }
         finish(document.getStatus() == PostingDocumentAnalysisStatus.SUCCEEDED, true,
                 document.getFinishedAt(), document.getErrorStage(), document.getErrorCode());
+        job = document.getJob();
+        role = document.getRole();
         portfolioStatus = document.getPortfolioStatus();
         portfolioIssue = document.getPortfolioIssue();
+    }
+
+    /** 원문 컬럼 추가 전에 종료된 시도만 보완한다. 현재 입력의 종료 시각과 일치해야 한다. */
+    public void restoreRejectedReply(PostingDocumentAnalysis document) {
+        if (stage != Stage.DOCUMENT || status != Status.FAILED || !document.isRejectedOnAcceptance()
+                || !Objects.equals(postingId, document.getJobPosting().getJobPostingId())
+                || jdVersion != document.getJdVersion() || submissionVersion != document.getSubmissionVersion()
+                || !finishedAt.isEqual(document.getFinishedAt())) {
+            return;
+        }
+        if (job == null) {
+            job = document.getJob();
+        }
+        if (role == null) {
+            role = document.getRole();
+        }
     }
 
     private void finish(boolean succeeded, boolean firstSuccess, OffsetDateTime at, String stage, String code) {

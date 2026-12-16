@@ -16,10 +16,9 @@ import com.weiver.global.event.dto.EventEnvelope;
 import com.weiver.global.event.dto.EventType;
 import com.weiver.global.event.util.EventRoutingKeys;
 import com.weiver.global.event.validation.EventEnvelopeValidator;
+import com.weiver.jobposting.domain.ApplicantJobPosting;
 import com.weiver.jobposting.domain.PostingAnalysisAttempt;
 import com.weiver.jobposting.domain.PostingAnalysisAttempt.Stage;
-import com.weiver.jobposting.repository.PostingAnalysisAttemptRepository;
-import com.weiver.jobposting.domain.ApplicantJobPosting;
 import com.weiver.jobposting.domain.PostingDocumentAnalysis;
 import com.weiver.jobposting.domain.PostingDocumentSubmission;
 import com.weiver.jobposting.domain.PostingJdAnalysis;
@@ -29,14 +28,20 @@ import com.weiver.jobposting.event.dto.PostingDocumentAnalysisCompletedData.Fail
 import com.weiver.jobposting.event.dto.PostingDocumentAnalysisCompletedData.Outcome;
 import com.weiver.jobposting.event.handler.PostingDocumentAnalysisCompletedHandler;
 import com.weiver.jobposting.repository.ApplicantJobPostingRepository;
+import com.weiver.jobposting.repository.PostingAnalysisAttemptRepository;
 import com.weiver.jobposting.repository.PostingDocumentAnalysisRepository;
 import com.weiver.jobposting.repository.PostingDocumentSubmissionRepository;
 import com.weiver.jobposting.repository.PostingJdAnalysisRepository;
 import com.weiver.jobposting.type.PostingAnalysisGuidanceType;
 import com.weiver.jobposting.type.PostingAnalysisProgressStatus;
 import com.weiver.jobposting.type.PostingDocumentAnalysisStatus;
+import jakarta.persistence.EntityManager;
+import org.hibernate.BaseSessionEventListener;
+import org.hibernate.Session;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -51,6 +56,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -69,6 +75,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -155,17 +162,130 @@ class PostingDocumentAnalysisResultIntegrationTest {
     @Autowired
     private ObjectMapper objectMapper;
 
+    @Autowired
+    private EntityManager entityManager;
+    @Autowired
+    private JdbcTemplate jdbc;
+
     // ===================== 서비스(실제 DB) =====================
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @DisplayName("거절된 회신의 직군과 직무는 재시도로 입력을 초기화해도 해당 시도에 남는다")
+    void preservesRejectedReply(boolean legacy) {
+        Seed seed = seed(owner());
+        var tx = new TransactionTemplate(transactionManager);
+        if (legacy) {
+            tx.executeWithoutResult(status -> reload(seed).rejectSuccess("PORTFOLIO_NOT_ANALYZED",
+                    "개발", "서버", "unavailable", "FILE_ERROR", OffsetDateTime.now()));
+        } else {
+            service.complete(seed.eventId(), success(seed, "개발", "서버", "unavailable", "FILE_ERROR"));
+        }
+        String next = UUID.randomUUID().toString();
+        tx.executeWithoutResult(status -> attemptService.retryFailed(seed.postingPublicId(), seed.applicantId(),
+                Stage.DOCUMENT, next, OffsetDateTime.now()).orElseThrow());
+        assertThat(reload(seed).getJob()).isNull();
+        service.complete(next, success(seed, "기획", "PM", "pdf", null));
+        assertThat(attempts.findByEventId(seed.eventId()).orElseThrow())
+                .extracting(PostingAnalysisAttempt::getJob, PostingAnalysisAttempt::getRole)
+                .containsExactly("개발", "서버");
+        assertThat(attemptService.acceptedEventId(seed.postingId(), Stage.DOCUMENT)).contains(next);
+    }
+
+    @Test
+    @DisplayName("컬럼 추가 전 거절된 재시도의 원문은 마지막 실패에만 보완한다")
+    void restoresOnlyLastRejectedAttempt() {
+        Seed seed = seed(owner());
+        var tx = new TransactionTemplate(transactionManager);
+        service.complete(seed.eventId(), failure(seed, "DOCUMENT_ANALYSIS", "INTERNAL"));
+        String second = UUID.randomUUID().toString();
+        tx.executeWithoutResult(status -> attemptService.retryFailed(seed.postingPublicId(), seed.applicantId(),
+                Stage.DOCUMENT, second, OffsetDateTime.now()).orElseThrow());
+        service.complete(second, success(seed, "개발", "서버", "unavailable", "FILE_ERROR"));
+        jdbc.update("update posting_analysis_attempts set job = null, role = null where event_id = ?", second);
+        tx.executeWithoutResult(status -> attemptService.retryFailed(seed.postingPublicId(), seed.applicantId(),
+                Stage.DOCUMENT, UUID.randomUUID().toString(), OffsetDateTime.now()).orElseThrow());
+        assertThat(attempts.findByEventId(seed.eventId()).orElseThrow().getJob()).isNull();
+        assertThat(attempts.findByEventId(second).orElseThrow())
+                .extracting(PostingAnalysisAttempt::getJob, PostingAnalysisAttempt::getRole)
+                .containsExactly("개발", "서버");
+    }
+
+    @Test
+    @DisplayName("종료 시각이 앞선 미인정 JD 시도가 기존 최초 성공을 대체하지 않는다")
+    void ignoresUnacceptedJdWhenClocksDiffer() {
+        Seed seed = seed(owner());
+        String original = jdAnalyses.findByPosting_JobPostingIdAndJdVersion(seed.postingId(), 1)
+                .orElseThrow().getEventId();
+        String later = UUID.randomUUID().toString();
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            var posting = postings.findById(seed.postingId()).orElseThrow();
+            posting.update("회사", "직무", "수정", null);
+            var jd = jdAnalyses.save(new PostingJdAnalysis(posting, 2, later, OffsetDateTime.now()));
+            var attempt = attempts.save(PostingAnalysisAttempt.first(jd, null));
+            jd.succeed(JdStatus.OK, null);
+            attempt.finishJd(false);
+        });
+        jdbc.update("update posting_jd_analyses set finished_at = finished_at - interval '1 day' where event_id = ?", later);
+        assertThat(attemptService.acceptedEventId(seed.postingId(), Stage.JD)).contains(original);
+    }
+
+    @Test
+    @DisplayName("기존 성공과 최초 성공 시도는 한 SQL 문으로 같은 스냅샷에서 조회한다")
+    void singleSnapshotForAcceptedId() {
+        Seed seed = seed(owner());
+        String original = jdAnalyses.findByPosting_JobPostingIdAndJdVersion(seed.postingId(), 1)
+                .orElseThrow().getEventId();
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            AtomicInteger statements = new AtomicInteger();
+            entityManager.unwrap(Session.class).addEventListeners(new BaseSessionEventListener() {
+                @Override
+                public void jdbcPrepareStatementStart() {
+                    statements.incrementAndGet();
+                }
+            });
+            assertThat(attemptService.acceptedEventId(seed.postingId(), Stage.JD)).contains(original);
+            assertThat(statements.getAndSet(0)).isOne();
+            assertThat(attemptService.acceptedEventId(seed.postingId(), Stage.DOCUMENT)).isEmpty();
+            assertThat(statements.get()).isOne();
+        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @DisplayName("이력이 없는 다른 공고의 JD 및 서류 요청 ID를 재시도에 사용할 수 없다")
+    void rejectsLegacyEventCollision(boolean useJd) {
+        Seed other = seed(owner());
+        String id = useJd ? jdAnalyses.findByPosting_JobPostingIdAndJdVersion(other.postingId(), 1)
+                .orElseThrow().getEventId() : other.eventId();
+        Seed seed = seed(owner());
+        service.complete(seed.eventId(), failure(seed, "DOCUMENT_ANALYSIS", "INTERNAL"));
+        assertThatThrownBy(() -> new TransactionTemplate(transactionManager).executeWithoutResult(status ->
+                attemptService.retryFailed(seed.postingPublicId(), seed.applicantId(), Stage.DOCUMENT,
+                        id, OffsetDateTime.now())))
+                .isInstanceOf(DataIntegrityViolationException.class);
+        assertThat(reload(seed).getStatus()).isEqualTo(PostingDocumentAnalysisStatus.FAILED);
+        assertThat(attempts.findByEventId(id)).isEmpty();
+        service.complete(other.eventId(), success(other, "개발", "서버", "pdf", null));
+        assertThat(readiness(other).available()).isTrue();
+    }
 
     @Test
     @DisplayName("요청 ID 중복으로 재시도 저장이 실패하면 입력 상태도 함께 롤백한다")
     void duplicateEventRollsBackRetry() {
         Seed seed = seed(owner());
         service.complete(seed.eventId(), failure(seed, "DOCUMENT_ANALYSIS", "INTERNAL"));
-        assertThatThrownBy(() -> new TransactionTemplate(transactionManager).executeWithoutResult(status ->
+        String retryId = UUID.randomUUID().toString();
+        var tx = new TransactionTemplate(transactionManager);
+        tx.executeWithoutResult(status -> attemptService.retryFailed(seed.postingPublicId(), seed.applicantId(),
+                Stage.DOCUMENT, retryId, OffsetDateTime.now()).orElseThrow());
+        service.complete(retryId, failure(seed, "DOCUMENT_ANALYSIS", "DB_ERROR"));
+        assertThatThrownBy(() -> tx.executeWithoutResult(status ->
                 attemptService.retryFailed(seed.postingPublicId(), seed.applicantId(), Stage.DOCUMENT,
-                        seed.eventId(), OffsetDateTime.now())))
-                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+                        retryId, OffsetDateTime.now())))
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasRootCauseInstanceOf(java.sql.SQLException.class);
+        assertThat(reload(seed).getErrorCode()).isEqualTo("DB_ERROR");
         assertThat(reload(seed).getStatus()).isEqualTo(PostingDocumentAnalysisStatus.FAILED);
         assertThat(attemptService.acceptedEventId(seed.postingId(), Stage.DOCUMENT)).isEmpty();
     }
