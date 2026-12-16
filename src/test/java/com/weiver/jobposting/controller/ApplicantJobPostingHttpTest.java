@@ -30,6 +30,7 @@ import com.weiver.jobposting.domain.ApplicantJobPosting;
 import com.weiver.jobposting.dto.request.ApplicantJobPostingUpdateRequestDTO;
 import com.weiver.jobposting.event.PostingJdInput;
 import com.weiver.jobposting.service.ApplicantJobPostingService;
+import com.weiver.jobposting.service.InterviewReadinessService;
 import com.weiver.jobposting.service.PostingDocumentAnalysisRequestService;
 import com.weiver.jobposting.service.PostingDocumentSubmissionService;
 import com.weiver.jobposting.service.PostingJdAnalysisService;
@@ -162,6 +163,9 @@ class ApplicantJobPostingHttpTest {
     private PostingDocumentSubmissionService documentSubmissions;
     @MockitoBean
     private PostingDocumentAnalysisRequestService documentAnalysisRequests;
+    /** 같은 패키지의 서류 분석 조회 컨트롤러 자리 채움. 조회 동작은 PostingDocumentAnalysisHttpTest가 검증한다. */
+    @MockitoBean
+    private InterviewReadinessService interviewReadiness;
 
 
     @Test

@@ -66,6 +66,44 @@ class PostingDocumentAnalysisTest {
     }
 
     @Test
+    @DisplayName("서버가 성공 회신을 거절하면 FAILED·RESULT_ACCEPTANCE·사유 코드로 두고 AI 원문을 보존하며 다시 바꿀 수 없다")
+    void rejectsSuccessOnce() {
+        PostingDocumentAnalysis analysis = requested();
+
+        analysis.rejectSuccess("JOB_ROLE_UNRESOLVED", null, "BACKEND", "pdf", null, NOW);
+
+        assertThat(analysis.getStatus()).isEqualTo(PostingDocumentAnalysisStatus.FAILED);
+        assertThat(analysis.isSucceeded()).isFalse();
+        assertThat(analysis.isRejectedOnAcceptance()).isTrue();
+        assertThat(analysis.getErrorStage()).isEqualTo("RESULT_ACCEPTANCE");
+        assertThat(analysis.getErrorCode()).isEqualTo("JOB_ROLE_UNRESOLVED");
+        assertThat(analysis.getJob()).isNull();
+        assertThat(analysis.getRole()).isEqualTo("BACKEND");
+        assertThat(analysis.getPortfolioStatus()).isEqualTo("pdf");
+        assertThat(analysis.getPortfolioIssue()).isNull();
+        assertThat(analysis.getFinishedAt()).isEqualTo(NOW);
+        assertThatThrownBy(() -> analysis.markSucceeded("DEVELOPER", "BACKEND", "pdf", null, NOW))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> analysis.rejectSuccess("PORTFOLIO_NOT_ANALYZED", null, null, null, null, NOW))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    @DisplayName("성공한 행은 거절로 바꿀 수 없고, AI 실패 행은 서버 거절로 보지 않는다")
+    void rejectSuccessRequiresRequested() {
+        PostingDocumentAnalysis succeeded = requested();
+        succeeded.markSucceeded("DEVELOPER", "BACKEND", "pdf", null, NOW);
+        PostingDocumentAnalysis failed = requested();
+        failed.markFailed("PORTFOLIO_DOWNLOAD", "S3_ACCESS_DENIED", "unavailable", null, NOW);
+
+        assertThatThrownBy(() -> succeeded.rejectSuccess("JOB_ROLE_UNRESOLVED", null, null, "pdf", null, NOW))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(succeeded.isSucceeded()).isTrue();
+        assertThat(failed.isRejectedOnAcceptance()).isFalse();
+        assertThat(requested().isRejectedOnAcceptance()).isFalse();
+    }
+
+    @Test
     @DisplayName("버전은 1 이상이어야 한다")
     void rejectsNonPositiveVersions() {
         ApplicantJobPosting posting = ApplicantJobPosting.builder().publicId("posting-a").build();

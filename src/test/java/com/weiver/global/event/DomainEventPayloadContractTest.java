@@ -20,8 +20,10 @@ import com.weiver.interview.event.dto.InterviewReportCompletedData;
 import com.weiver.interview.event.dto.InterviewReportRequestedData;
 import com.weiver.interview.event.dto.InterviewTranscriptSaveRequestedData;
 import com.weiver.interview.event.dto.InterviewTranscriptSavedData;
+import com.weiver.jobposting.domain.PostingJdAnalysis;
 import com.weiver.jobposting.event.dto.JdAnalysisCompletedData;
 import com.weiver.jobposting.event.dto.JdAnalysisRequestedData;
+import com.weiver.jobposting.event.dto.PostingDocumentAnalysisCompletedData;
 import com.weiver.jobposting.event.dto.PostingJdAnalysisCompletedData;
 import com.weiver.jobposting.event.dto.PostingJdAnalysisRequestedData;
 import com.weiver.global.event.util.EventRoutingKeys;
@@ -73,6 +75,28 @@ class DomainEventPayloadContractTest {
         JsonNode question = objectMapper.valueToTree(new InterviewQuestionRequestedData(
                 1L, "이름", null, id, null, 1, "직군", "직무", null));
         assertThat(question.get("posting_public_id").isNull()).isTrue();
+    }
+
+    @Test
+    @DisplayName("공고별 서류 분석 완료는 posting.document.analysis.completed로 받고 snake_case data를 읽는다")
+    void postingDocumentResultContract() throws Exception {
+        assertThat(EventRoutingKeys.from(EventType.POSTING_DOCUMENT_ANALYSIS_COMPLETED))
+                .isEqualTo("posting.document.analysis.completed");
+        var success = objectMapper.readValue("""
+                {"applicant_id":1,"posting_public_id":"p","jd_version":2,"submission_version":3,
+                 "outcome":"SUCCEEDED","error":null,"jd_status":"INSUFFICIENT","job":"개발","role":"백엔드",
+                 "portfolio_status":"unavailable","portfolio_issue":"PDF_TOO_LARGE"}
+                """, PostingDocumentAnalysisCompletedData.class);
+        assertThat(success).isEqualTo(new PostingDocumentAnalysisCompletedData(1L, "p", 2, 3,
+                PostingDocumentAnalysisCompletedData.Outcome.SUCCEEDED, null,
+                PostingJdAnalysis.JdStatus.INSUFFICIENT, "개발", "백엔드", "unavailable", "PDF_TOO_LARGE"));
+        var failure = objectMapper.readValue("""
+                {"applicant_id":1,"posting_public_id":"p","jd_version":2,"submission_version":3,
+                 "outcome":"FAILED","error":{"stage":"PORTFOLIO_DOWNLOAD","code":"S3_ACCESS_DENIED"},
+                 "jd_status":null,"job":null,"role":null,"portfolio_status":"pdf","portfolio_issue":null}
+                """, PostingDocumentAnalysisCompletedData.class);
+        assertThat(failure.error()).isEqualTo(
+                new PostingDocumentAnalysisCompletedData.Failure("PORTFOLIO_DOWNLOAD", "S3_ACCESS_DENIED"));
     }
 
     @Test
