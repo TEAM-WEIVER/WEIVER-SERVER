@@ -229,4 +229,15 @@ public class PostingDocumentAnalysis extends BaseTimeEntity {
             throw new IllegalStateException("posting document analysis is not REQUESTED: " + status);
         }
     }
+
+    void reopenAfterFailure() {
+        if (status != PostingDocumentAnalysisStatus.FAILED) {
+            throw new IllegalStateException("실패한 분석만 재시도할 수 있습니다.");
+        }
+        status = PostingDocumentAnalysisStatus.REQUESTED;
+        errorStage = errorCode = null;
+        finishedAt = null;
+        job = role = portfolioStatus = portfolioIssue = null;
+        deadlineAt = null;
+    }
 }

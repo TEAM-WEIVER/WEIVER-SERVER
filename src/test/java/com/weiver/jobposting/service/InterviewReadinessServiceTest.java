@@ -6,6 +6,7 @@ import com.weiver.jobposting.domain.PostingDocumentAnalysis;
 import com.weiver.jobposting.domain.PostingDocumentSubmission;
 import com.weiver.jobposting.domain.PostingJdAnalysis;
 import com.weiver.jobposting.domain.PostingJdAnalysis.JdStatus;
+import com.weiver.jobposting.repository.PostingAnalysisAttemptRepository;
 import com.weiver.jobposting.repository.PostingDocumentAnalysisRepository;
 import com.weiver.jobposting.repository.PostingJdAnalysisRepository;
 import com.weiver.jobposting.type.PostingAnalysisGuidanceType;
@@ -64,6 +65,8 @@ class InterviewReadinessServiceTest {
     private PostingJdAnalysisRepository jdAnalyses;
     @Mock
     private PostingDocumentAnalysisRepository analyses;
+    @Mock
+    private PostingAnalysisAttemptRepository attempts;
     @InjectMocks
     private InterviewReadinessService service;
 

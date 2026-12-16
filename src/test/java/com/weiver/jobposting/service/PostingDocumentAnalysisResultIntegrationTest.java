@@ -16,6 +16,9 @@ import com.weiver.global.event.dto.EventEnvelope;
 import com.weiver.global.event.dto.EventType;
 import com.weiver.global.event.util.EventRoutingKeys;
 import com.weiver.global.event.validation.EventEnvelopeValidator;
+import com.weiver.jobposting.domain.PostingAnalysisAttempt;
+import com.weiver.jobposting.domain.PostingAnalysisAttempt.Stage;
+import com.weiver.jobposting.repository.PostingAnalysisAttemptRepository;
 import com.weiver.jobposting.domain.ApplicantJobPosting;
 import com.weiver.jobposting.domain.PostingDocumentAnalysis;
 import com.weiver.jobposting.domain.PostingDocumentSubmission;
@@ -105,7 +108,7 @@ class PostingDocumentAnalysisResultIntegrationTest {
     @EntityScan("com.weiver")
     @EnableJpaRepositories("com.weiver")
     @EnableConfigurationProperties(RabbitMqProperties.class)
-    @Import({PostingDocumentAnalysisResultService.class, PostingDocumentAnalysisCompletedHandler.class,
+    @Import({PostingAnalysisAttemptService.class, PostingDocumentAnalysisResultService.class, PostingDocumentAnalysisCompletedHandler.class,
             InterviewReadinessService.class, ApplicantJobPostingService.class, ApplicantProvider.class,
             RabbitTopologyConfig.class, RabbitMessageConfig.class,
             DomainEventListener.class, DomainEventDispatcher.class, EventEnvelopeValidator.class,
@@ -125,6 +128,10 @@ class PostingDocumentAnalysisResultIntegrationTest {
         }
     }
 
+    @Autowired
+    private PostingAnalysisAttemptService attemptService;
+    @Autowired
+    private PostingAnalysisAttemptRepository attempts;
     @Autowired
     private PostingDocumentAnalysisResultService service;
     @Autowired
@@ -149,6 +156,77 @@ class PostingDocumentAnalysisResultIntegrationTest {
     private ObjectMapper objectMapper;
 
     // ===================== 서비스(실제 DB) =====================
+
+    @Test
+    @DisplayName("요청 ID 중복으로 재시도 저장이 실패하면 입력 상태도 함께 롤백한다")
+    void duplicateEventRollsBackRetry() {
+        Seed seed = seed(owner());
+        service.complete(seed.eventId(), failure(seed, "DOCUMENT_ANALYSIS", "INTERNAL"));
+        assertThatThrownBy(() -> new TransactionTemplate(transactionManager).executeWithoutResult(status ->
+                attemptService.retryFailed(seed.postingPublicId(), seed.applicantId(), Stage.DOCUMENT,
+                        seed.eventId(), OffsetDateTime.now())))
+                .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        assertThat(reload(seed).getStatus()).isEqualTo(PostingDocumentAnalysisStatus.FAILED);
+        assertThat(attemptService.acceptedEventId(seed.postingId(), Stage.DOCUMENT)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("동시 재시도 중 하나만 저장하고 최초 실패 회신과 최초 성공을 분리한다")
+    void serializesDocumentRetries() throws Exception {
+        Seed seed = seed(owner());
+        service.complete(seed.eventId(), failure(seed, "DOCUMENT_ANALYSIS", "INTERNAL"));
+        var tx = new TransactionTemplate(transactionManager);
+        var winners = new java.util.concurrent.ConcurrentLinkedQueue<String>();
+        Runnable retry = () -> tx.executeWithoutResult(status -> attemptService.retryFailed(
+                seed.postingPublicId(), seed.applicantId(), Stage.DOCUMENT,
+                UUID.randomUUID().toString(), OffsetDateTime.now()).ifPresent(a -> winners.add(a.getEventId())));
+        runConcurrently(retry, retry);
+        assertThat(winners).hasSize(1);
+        assertThat(readiness(seed).analysisStatus()).isEqualTo(PostingAnalysisProgressStatus.DOCUMENT_ANALYZING);
+        service.complete(seed.eventId(), success(seed, "개발", "이전", "pdf", null));
+        assertThat(reload(seed).isRequested()).isTrue();
+        service.complete(winners.element(), success(seed, "개발", "백엔드", "pdf", null));
+        retry.run();
+        assertThat(winners).hasSize(1);
+        assertThat(readiness(seed).role()).isEqualTo("백엔드");
+        assertThat(reload(seed).getEventId()).isEqualTo(seed.eventId());
+        assertThat(attempts.findByEventId(seed.eventId()).orElseThrow().getErrorCode()).isEqualTo("INTERNAL");
+        assertThat(attemptService.acceptedEventId(seed.postingId(), Stage.DOCUMENT)).contains(winners.element());
+        assertThat(attemptService.acceptedEventId(seed.postingId(), Stage.JD)).isPresent();
+    }
+
+    @Test
+    @DisplayName("시도 이력이 없던 실패도 보존하고 다른 소유자의 재시도를 거절한다")
+    void retriesLegacyFailure() {
+        Seed seed = seed(owner());
+        var tx = new TransactionTemplate(transactionManager);
+        tx.executeWithoutResult(status -> reload(seed).markFailed("DOCUMENT_ANALYSIS", "INTERNAL",
+                "unavailable", "FILE_ERROR", OffsetDateTime.now()));
+        tx.executeWithoutResult(status -> {
+            assertThat(attemptService.retryFailed(seed.postingPublicId(), -1L, Stage.DOCUMENT,
+                    UUID.randomUUID().toString(), OffsetDateTime.now())).isEmpty();
+            assertThat(attemptService.retryFailed(seed.postingPublicId(), seed.applicantId(), Stage.DOCUMENT,
+                    UUID.randomUUID().toString(), OffsetDateTime.now())).isPresent();
+        });
+        assertThat(attempts.findByEventId(seed.eventId()).orElseThrow().getPortfolioIssue()).isEqualTo("FILE_ERROR");
+        assertThat(reload(seed).getPortfolioIssue()).isNull();
+    }
+
+    @Test
+    @DisplayName("DB가 동일 공고와 단계의 중복 성공 인정을 거절한다")
+    void uniqueAcceptedAttempt() {
+        Seed seed = seed(owner());
+        service.complete(seed.eventId(), success(seed, "개발", "백엔드", "pdf", null));
+        Seed second = resubmit(seed);
+        assertThatThrownBy(() -> new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            var row = reload(second);
+            var duplicate = PostingAnalysisAttempt.first(row);
+            row.markSucceeded("개발", "다른 직무", "pdf", null, OffsetDateTime.now());
+            duplicate.finishDocument(row);
+            attempts.saveAndFlush(duplicate);
+        })).hasStackTraceContaining("uk_posting_stage_accepted");
+        assertThat(attemptService.acceptedEventId(seed.postingId(), Stage.DOCUMENT)).contains(seed.eventId());
+    }
 
     @Test
     @DisplayName("인정 조건을 갖춘 성공 회신을 실제 행에 저장하고, 판정은 그 행으로 COMPLETED·면접 가능이다")

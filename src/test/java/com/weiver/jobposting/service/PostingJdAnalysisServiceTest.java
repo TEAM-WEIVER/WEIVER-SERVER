@@ -11,6 +11,7 @@ import com.weiver.jobposting.domain.ApplicantJobPosting;
 import com.weiver.jobposting.domain.PostingJdAnalysis;
 import com.weiver.jobposting.event.handler.PostingJdAnalysisCompletedHandler;
 import com.weiver.jobposting.repository.ApplicantJobPostingRepository;
+import com.weiver.jobposting.repository.PostingAnalysisAttemptRepository;
 import com.weiver.jobposting.repository.PostingJdAnalysisRepository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.DisplayName;
@@ -37,7 +38,7 @@ class PostingJdAnalysisServiceTest {
     private final ApplicantJobPostingService owner = mock(ApplicantJobPostingService.class);
     private final PostingDocumentAnalysisRequestService documentRequests = mock(PostingDocumentAnalysisRequestService.class);
     private final PostingJdAnalysisService service = new PostingJdAnalysisService(
-            postings, analyses, mock(DomainEventPublisher.class), owner, documentRequests);
+            postings, analyses, mock(DomainEventPublisher.class), owner, documentRequests, mock(PostingAnalysisAttemptRepository.class));
     private final PostingJdAnalysisCompletedHandler handler = new PostingJdAnalysisCompletedHandler(mapper, service);
     private final ApplicantJobPosting posting = ApplicantJobPosting.builder()
             .jobPostingId(10L).publicId("p").jdVersion(2).build();

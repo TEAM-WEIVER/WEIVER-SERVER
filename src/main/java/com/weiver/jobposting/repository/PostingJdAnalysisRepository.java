@@ -24,4 +24,7 @@ public interface PostingJdAnalysisRepository extends JpaRepository<PostingJdAnal
 
     /** 공고의 가장 최근 JD 분석 요청 행(PK 내림차순). */
     Optional<PostingJdAnalysis> findFirstByPosting_JobPostingIdOrderByJdAnalysisIdDesc(Long postingId);
+
+    Optional<PostingJdAnalysis> findFirstByPosting_JobPostingIdAndStatusOrderByFinishedAtAscJdAnalysisIdAsc(
+            Long postingId, PostingJdAnalysis.Status status);
 }

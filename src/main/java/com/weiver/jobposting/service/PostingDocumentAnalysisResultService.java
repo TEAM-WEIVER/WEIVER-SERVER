@@ -1,11 +1,13 @@
 package com.weiver.jobposting.service;
 
 import com.weiver.jobposting.domain.ApplicantJobPosting;
+import com.weiver.jobposting.domain.PostingAnalysisAttempt;
 import com.weiver.jobposting.domain.PostingDocumentAnalysis;
 import com.weiver.jobposting.domain.PostingDocumentSubmission;
 import com.weiver.jobposting.event.dto.PostingDocumentAnalysisCompletedData;
 import com.weiver.jobposting.event.dto.PostingDocumentAnalysisCompletedData.Outcome;
 import com.weiver.jobposting.repository.ApplicantJobPostingRepository;
+import com.weiver.jobposting.repository.PostingAnalysisAttemptRepository;
 import com.weiver.jobposting.repository.PostingDocumentAnalysisRepository;
 import com.weiver.jobposting.repository.PostingDocumentSubmissionRepository;
 import com.weiver.jobposting.type.PostingAnalysisGuidanceType;
@@ -38,6 +40,7 @@ public class PostingDocumentAnalysisResultService {
     private final ApplicantJobPostingRepository postings;
     private final PostingDocumentSubmissionRepository submissions;
     private final PostingDocumentAnalysisRepository analyses;
+    private final PostingAnalysisAttemptRepository attempts;
 
     @Transactional
     public void complete(String correlationId, PostingDocumentAnalysisCompletedData data) {
@@ -49,7 +52,17 @@ public class PostingDocumentAnalysisResultService {
             return;
         }
         // 2. 요청 event_id로 행을 찾는다.
-        PostingDocumentAnalysis analysis = analyses.findByEventId(correlationId).orElse(null);
+        var attempt = attempts.findByEventId(correlationId).orElse(null);
+        if (attempt != null && (attempt.getStage() != PostingAnalysisAttempt.Stage.DOCUMENT
+                || attempt.getStatus() != PostingAnalysisAttempt.Status.REQUESTED
+                || !attempt.getPostingId().equals(posting.getJobPostingId()))) {
+            logIgnored(data, "ATTEMPT_MISMATCH");
+            return;
+        }
+        PostingDocumentAnalysis analysis = attempt == null
+                ? analyses.findByEventId(correlationId).orElse(null)
+                : analyses.findByJobPosting_JobPostingIdAndJdVersionAndSubmissionVersion(
+                        attempt.getPostingId(), attempt.getJdVersion(), attempt.getSubmissionVersion()).orElse(null);
         if (analysis == null) {
             logIgnored(data, "ANALYSIS_NOT_FOUND");
             return;
@@ -89,6 +102,16 @@ public class PostingDocumentAnalysisResultService {
         }
 
         // 8. 반영. 4·5단계로 latest가 이 요청의 제출본임이 확인됐다.
+        if (attempt == null) {
+            attempt = PostingAnalysisAttempt.first(analysis);
+            attempts.save(attempt);
+        }
+        applyResult(analysis, latest, data);
+        attempt.finishDocument(analysis);
+    }
+
+    private void applyResult(PostingDocumentAnalysis analysis, PostingDocumentSubmission latest,
+                             PostingDocumentAnalysisCompletedData data) {
         OffsetDateTime finishedAt = OffsetDateTime.now();
         if (data.outcome() == Outcome.FAILED) {
             analysis.markFailed(data.error().stage(), data.error().code(), data.portfolioStatus(),
