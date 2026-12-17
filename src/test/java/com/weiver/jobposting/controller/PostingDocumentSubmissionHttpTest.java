@@ -47,11 +47,15 @@ import com.weiver.jobposting.event.handler.PostingJdAnalysisCompletedHandler;
 import com.weiver.jobposting.repository.PostingDocumentAnalysisRepository;
 import com.weiver.jobposting.repository.PostingDocumentSubmissionRepository;
 import com.weiver.jobposting.repository.PostingJdAnalysisRepository;
+import com.weiver.jobposting.service.PostingEditLockService;
 import com.weiver.jobposting.service.ApplicantJobPostingService;
 import com.weiver.jobposting.service.PostingDocumentAnalysisRequestService;
 import com.weiver.jobposting.service.PostingDocumentSnapshotService;
 import com.weiver.jobposting.service.PostingDocumentSubmissionService;
 import com.weiver.jobposting.service.PostingJdAnalysisService;
+import com.weiver.jobposting.service.PostingAnalysisRequestService;
+import com.weiver.jobposting.service.PostingDocumentAnalysisResultService;
+import com.weiver.jobposting.event.handler.PostingDocumentAnalysisCompletedHandler;
 import com.weiver.jobposting.service.PostingAnalysisAttemptService;
 import com.weiver.portfolio.controller.ApplicationPortfolioController;
 import com.weiver.portfolio.service.ApplicationPortfolioService;
@@ -149,10 +153,12 @@ class PostingDocumentSubmissionHttpTest {
     @EntityScan("com.weiver")
     @EnableJpaRepositories("com.weiver")
     @EnableConfigurationProperties(RabbitMqProperties.class)
-    @Import({PostingAnalysisAttemptService.class, ApplicantJobPostingController.class, ApplicantJobPostingService.class, ApplicantProvider.class,
+    @Import({PostingAnalysisAttemptService.class, ApplicantJobPostingController.class, ApplicantJobPostingService.class, PostingEditLockService.class, ApplicantProvider.class,
             PostingDocumentSubmissionController.class, PostingDocumentSubmissionService.class,
             PostingDocumentSnapshotService.class, PostingDocumentAnalysisRequestService.class,
             PostingJdAnalysisService.class, PostingJdAnalysisCompletedHandler.class,
+            PostingAnalysisRequestController.class, PostingAnalysisRequestService.class,
+            PostingDocumentAnalysisResultService.class, PostingDocumentAnalysisCompletedHandler.class,
             RabbitTopologyConfig.class, RabbitMessageConfig.class, DomainEventPublisher.class,
             DomainEventListener.class, DomainEventDispatcher.class, EventEnvelopeValidator.class,
             ApplicationResumeController.class, ResumeService.class, ResumeItemService.class,
@@ -204,6 +210,8 @@ class PostingDocumentSubmissionHttpTest {
     @Autowired
     private PostingJdAnalysisService jdService;
     @Autowired
+    private PostingAnalysisRequestService analysisRequests;
+    @Autowired
     private RabbitTemplate rabbit;
     @Autowired
     private RabbitMqProperties rabbitProperties;
@@ -238,22 +246,31 @@ class PostingDocumentSubmissionHttpTest {
     }
 
     @Test
-    @DisplayName("JD 재시도 중 제출본이 바뀌면 다른 제출본을 자동 분석하지 않는다")
+    @DisplayName("JD 재시도 중에는 서류를 고칠 수 없고(409), 제출본이 바뀌어도 고정한 제출본이 아니면 서류를 자동 분석하지 않는다")
     void doesNotReplacePinnedSubmission() {
         Owner owner = owner();
         String posting = completePosting(owner, "first.pdf");
-        accepted(submit(owner.auth(), posting));
+        accepted(analyze(owner.auth(), posting));
         Long applicant = applicantId(owner);
         String first = jdRequest(posting, 1).path("event_id").asText();
         jdService.complete(first, new PostingJdAnalysisCompletedData(applicant, posting, 1,
                 PostingJdAnalysisCompletedData.Outcome.FAILED,
                 new PostingJdAnalysisCompletedData.Failure("JD_ANALYSIS", "INTERNAL"),
                 null, null, null, null, List.of(), List.of(), List.of(), List.of()));
-        String next = UUID.randomUUID().toString();
-        new TransactionTemplate(transactionManager).executeWithoutResult(status ->
-                attemptService.retryFailed(posting, applicant, Stage.JD, next, OffsetDateTime.now()).orElseThrow());
-        saveFinalEssay(owner.auth(), posting, "다른 답변");
-        assertThat(accepted(submit(owner.auth(), posting)).path("submissionVersion").asInt()).isEqualTo(2);
+        assertThat(accepted(analyze(owner.auth(), posting)).path("requestedStage").asText()).isEqualTo("JD");
+        String next = jdRequest(posting, 2).path("event_id").asText();
+        assertThat(attempts.findByEventId(next).orElseThrow().getSubmissionVersion()).isEqualTo(1);
+        // 재시도 중에는 서류 쓰기와 제출이 잠긴다.
+        assertError(put(owner.auth(), posting + "/essay",
+                "{\"items\":[{\"question\":\"지원 동기\",\"answer\":\"다른 답변\"}]}"),
+                HttpStatus.CONFLICT, "POSTING_ANALYSIS_IN_PROGRESS");
+        assertError(submit(owner.auth(), posting), HttpStatus.CONFLICT, "POSTING_ANALYSIS_IN_PROGRESS");
+        // 잠금을 거치지 않은 다른 제출본(버전 2)이 생겨도 고정한 제출본 1이 최신이 아니면 서류를 요청하지 않는다.
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            var locked = postings.requireOwnedPostingForUpdate(owner.publicId(), posting);
+            submissions.saveAndFlush(PostingDocumentSubmission.submit(locked, 2, Map.of("essay", List.of()),
+                    "f".repeat(64), null, OffsetDateTime.now()));
+        });
         jdService.complete(next, new PostingJdAnalysisCompletedData(applicant, posting, 1,
                 PostingJdAnalysisCompletedData.Outcome.SUCCEEDED, null, PostingJdAnalysis.JdStatus.INSUFFICIENT,
                 null, null, null, List.of(), List.of(), List.of(), List.of()));
@@ -266,7 +283,7 @@ class PostingDocumentSubmissionHttpTest {
     void retriesFailedJdOnce() {
         Owner owner = owner();
         String posting = completePosting(owner, "retry.pdf");
-        accepted(submit(owner.auth(), posting));
+        accepted(analyze(owner.auth(), posting));
         String first = jdRequest(posting, 1).path("event_id").asText();
         Long applicant = applicantId(owner);
         var tx = new TransactionTemplate(transactionManager);
@@ -275,10 +292,11 @@ class PostingDocumentSubmissionHttpTest {
                 new PostingJdAnalysisCompletedData.Failure("JD_ANALYSIS", "INTERNAL"),
                 null, null, null, null, List.of(), List.of(), List.of(), List.of()));
         assertThat(attempts.findByEventId(first).orElseThrow().getErrorCode()).isEqualTo("INTERNAL");
-        String next = UUID.randomUUID().toString();
-        var retry = tx.execute(status -> attemptService.retryFailed(posting, applicant, Stage.JD,
-                next, OffsetDateTime.now()).orElseThrow());
-        assertThat(retry.getSubmissionVersion()).isEqualTo(1);
+        // '다시 시도'는 같은 API다. 새 요청 ID로 JD를 다시 요청하고 시도에 제출본 1을 고정한다.
+        assertThat(accepted(analyze(owner.auth(), posting)).path("requestedStage").asText()).isEqualTo("JD");
+        String next = jdRequest(posting, 2).path("event_id").asText();
+        assertThat(next).isNotEqualTo(first);
+        assertThat(attempts.findByEventId(next).orElseThrow().getSubmissionVersion()).isEqualTo(1);
         var success = new PostingJdAnalysisCompletedData(applicant, posting, 1,
                 PostingJdAnalysisCompletedData.Outcome.SUCCEEDED, null, PostingJdAnalysis.JdStatus.INSUFFICIENT,
                 null, null, null, List.of(), List.of(), List.of(), List.of());
@@ -304,7 +322,8 @@ class PostingDocumentSubmissionHttpTest {
         assertThat(data.path("postingPublicId").asText()).isEqualTo(posting);
         assertThat(data.path("submissionVersion").asInt()).isEqualTo(1);
         assertThat(data.path("changed").asBoolean()).isTrue();
-        assertThat(data.path("analysisStatus").asText()).isEqualTo("WAITING_JD");
+        assertThat(data.path("analysisStatus").asText()).isEqualTo("NOT_REQUESTED");
+        expectRequests(posting, JD_REQUESTED, 0);
         PostingDocumentSubmission saved = onlySubmission(posting);
         assertThat(saved.getContentHash()).matches("[0-9a-f]{64}");
         assertThat(saved.getSnapshot()).containsOnlyKeys(
@@ -323,19 +342,23 @@ class PostingDocumentSubmissionHttpTest {
     }
 
     @Test
-    @DisplayName("빠진 서류를 한 번에 409로 알리고 임시저장만 있는 자기소개서는 최종본으로 보지 않는다")
+    @DisplayName("빠진 필수 서류(이력서·최종 자기소개서)를 한 번에 409로 알리고, PDF는 선택이라 없어도 portfolio=null로 제출된다")
     void rejectsIncompleteDocuments() {
         Owner owner = owner();
         String posting = createPosting(owner.auth(), "회사 A");
 
-        assertIncomplete(submit(owner.auth(), posting), "RESUME,ESSAY_FINAL,PORTFOLIO");
+        assertIncomplete(submit(owner.auth(), posting), "RESUME,ESSAY_FINAL");
         createResume(owner.auth(), posting);
         put(owner.auth(), posting + "/essay/draft", "{\"items\":[{\"question\":\"Q\",\"answer\":\"초안\"}]}");
-        assertIncomplete(submit(owner.auth(), posting), "ESSAY_FINAL,PORTFOLIO");
-        saveFinalEssay(owner.auth(), posting, "최종 답변");
-        assertIncomplete(submit(owner.auth(), posting), "PORTFOLIO");
-
+        assertIncomplete(submit(owner.auth(), posting), "ESSAY_FINAL");
         assertThat(submissionsOf(posting)).isEmpty();
+        saveFinalEssay(owner.auth(), posting, "최종 답변");
+
+        JsonNode data = accepted(submit(owner.auth(), posting));
+        assertThat(data.path("submissionVersion").asInt()).isEqualTo(1);
+        PostingDocumentSubmission saved = onlySubmission(posting);
+        assertThat(saved.getSnapshot()).containsEntry("portfolio", null);
+        assertThat(saved.getPortfolioFileKey()).isNull();
     }
 
     @Test
@@ -487,8 +510,8 @@ class PostingDocumentSubmissionHttpTest {
     void enforcesAnalysisConstraints() {
         Owner owner = owner();
         String a = completePosting(owner, "a.pdf");
+        accepted(analyze(owner.auth(), a));
         completeJd(owner, a, 1, "OK");
-        accepted(submit(owner.auth(), a));
         PostingDocumentSubmission submission = onlySubmission(a);
         String eventId = documentRequest(a, 1, 1).path("event_id").asText();
 
@@ -515,6 +538,11 @@ class PostingDocumentSubmissionHttpTest {
         String b = createPosting(owner.auth(), "회사 B");
         Long postingB = jdbc.queryForObject(
                 "select job_posting_id from applicant_job_postings where public_id = ?", Long.class, b);
+        // 등록이 더는 JD를 요청하지 않으므로, 제출본 FK만 어기도록 B의 JD 분석 행(버전 1)을 직접 만든다.
+        jdbc.update("""
+                insert into posting_jd_analyses (job_posting_id, jd_version, event_id, status, requested_at)
+                values (?, 1, ?, 'REQUESTED', now())
+                """, postingB, UUID.randomUUID().toString());
         assertThatThrownBy(() -> jdbc.update("""
                 insert into posting_document_analyses
                     (job_posting_id, jd_version, submission_version, event_id, status, requested_at, create_time)
@@ -527,16 +555,15 @@ class PostingDocumentSubmissionHttpTest {
     // ===================== 서류 분석 요청(②) =====================
 
     @Test
-    @DisplayName("A. JD 분석이 먼저 성공하면 최종 제출 즉시 제출본 그대로 서류 분석을 요청하고 요청 ID·시각을 저장한다")
+    @DisplayName("A. 분석하기 뒤 JD가 성공하면 확정한 제출본 그대로 서류 분석을 요청하고 요청 ID·시각을 저장한다")
     void requestsOnSubmitAfterJd() {
         Owner owner = owner();
         String posting = completePosting(owner, "a.pdf");
-        completeJd(owner, posting, 1, "OK");
+        accepted(analyze(owner.auth(), posting));
         expectRequests(posting, DOCUMENT_REQUESTED, 0);
 
-        JsonNode data = accepted(submit(owner.auth(), posting));
+        completeJd(owner, posting, 1, "OK");
 
-        assertThat(data.path("analysisStatus").asText()).isEqualTo("REQUESTED");
         JsonNode request = documentRequest(posting, 1, 1);
         assertThat(request.path("correlation_id").isNull()).isTrue();
         assertThat(request.at("/data/applicant_id").asLong()).isEqualTo(applicantId(owner));
@@ -551,52 +578,55 @@ class PostingDocumentSubmissionHttpTest {
     }
 
     @Test
-    @DisplayName("B. 서류를 먼저 제출하면 WAITING_JD로 기다리고, JD 성공 처리 안에서 자동으로 한 번 요청한다")
+    @DisplayName("B. 서류를 제출만 하면 NOT_REQUESTED이고 아무것도 요청하지 않으며, 분석하기 뒤 JD 성공 처리 안에서 서류를 한 번 요청한다")
     void requestsOnJdSuccessAfterSubmit() {
         Owner owner = owner();
         String posting = completePosting(owner, "a.pdf");
 
-        assertThat(accepted(submit(owner.auth(), posting)).path("analysisStatus").asText()).isEqualTo("WAITING_JD");
+        assertThat(accepted(submit(owner.auth(), posting)).path("analysisStatus").asText()).isEqualTo("NOT_REQUESTED");
+        expectRequests(posting, JD_REQUESTED, 0);
         expectRequests(posting, DOCUMENT_REQUESTED, 0);
         assertThat(analysisCount(posting)).isZero();
 
+        accepted(analyze(owner.auth(), posting));
         completeJd(owner, posting, 1, "OK");
 
         JsonNode request = documentRequest(posting, 1, 1);
         assertSameDocuments(request, onlySubmission(posting));
-        JsonNode again = accepted(submit(owner.auth(), posting));
-        assertThat(again.path("changed").asBoolean()).isFalse();
-        assertThat(again.path("analysisStatus").asText()).isEqualTo("REQUESTED");
+        // 서류 분석 중에는 다시 제출할 수 없다.
+        assertError(submit(owner.auth(), posting), HttpStatus.CONFLICT, "POSTING_ANALYSIS_IN_PROGRESS");
         expectRequests(posting, DOCUMENT_REQUESTED, 1);
         assertThat(analysisCount(posting)).isEqualTo(1);
     }
 
     @Test
-    @DisplayName("C. JD 성공 처리와 최종 제출이 공고 잠금에서 겹쳐도 요청 행과 요청 이벤트는 하나다")
+    @DisplayName("C. JD 성공 처리와 분석하기가 공고 잠금에서 겹쳐도 분석하기는 409 POSTING_ANALYSIS_IN_PROGRESS이고 서류 요청은 하나다")
     void requestsOnceWhenJdAndSubmitRace() throws Exception {
         Owner owner = owner();
         String posting = completePosting(owner, "a.pdf");
+        accepted(analyze(owner.auth(), posting));
         JsonNode jdRequest = jdRequest(posting, 1);
         TransactionTemplate transactions = new TransactionTemplate(transactionManager);
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
             Future<ResponseEntity<JsonNode>> pending = transactions.execute(status -> {
                 postings.requireOwnedPostingForUpdate(owner.publicId(), posting);
                 replyJd(jdRequest, owner, posting, "OK", null);
-                Future<ResponseEntity<JsonNode>> submitted = executor.submit(() -> submit(owner.auth(), posting));
-                // JD 완료 리스너와 제출 요청이 모두 공고 행 잠금을 기다릴 때 잠금을 푼다.
+                Future<ResponseEntity<JsonNode>> requested = executor.submit(() -> analyze(owner.auth(), posting));
+                // JD 완료 리스너와 분석하기 요청이 모두 공고 행 잠금을 기다릴 때 잠금을 푼다.
                 await().atMost(Duration.ofSeconds(10)).until(() -> jdbc.queryForObject("""
                         select count(*) from pg_stat_activity
                         where datname = current_database() and wait_event_type = 'Lock'
                           and cardinality(pg_blocking_pids(pid)) > 0
                         """, Integer.class) >= 2);
-                return submitted;
+                return requested;
             });
-            assertThat(accepted(pending.get(15, TimeUnit.SECONDS)).path("analysisStatus").asText())
-                    .isIn("WAITING_JD", "REQUESTED");
+            // 어느 쪽이 먼저 잠금을 잡아도 JD 또는 서류 분석이 진행 중이다.
+            assertError(pending.get(15, TimeUnit.SECONDS), HttpStatus.CONFLICT, "POSTING_ANALYSIS_IN_PROGRESS");
         }
         await().atMost(Duration.ofSeconds(10)).until(() -> jdAnalyses.findCurrent(postingId(posting), 1).isPresent());
 
         documentRequest(posting, 1, 1);
+        expectRequests(posting, JD_REQUESTED, 1);
         expectRequests(posting, DOCUMENT_REQUESTED, 1);
         assertThat(analysisCount(posting)).isEqualTo(1);
     }
@@ -606,9 +636,8 @@ class PostingDocumentSubmissionHttpTest {
     void requestsWithInsufficientJd() {
         Owner owner = owner();
         String posting = completePosting(owner, "a.pdf");
+        accepted(analyze(owner.auth(), posting));
         completeJd(owner, posting, 1, "INSUFFICIENT");
-
-        assertThat(accepted(submit(owner.auth(), posting)).path("analysisStatus").asText()).isEqualTo("REQUESTED");
 
         documentRequest(posting, 1, 1);
         assertThat(jdAnalyses.findCurrent(postingId(posting), 1).orElseThrow().getJdStatus())
@@ -616,26 +645,27 @@ class PostingDocumentSubmissionHttpTest {
     }
 
     @Test
-    @DisplayName("E. 서류를 고쳐 다시 제출하면 새 제출 버전으로 요청하고 이전 제출본과 PDF는 그대로 둔다")
+    @DisplayName("E. 서류 분석이 실패한 뒤 서류를 고쳐 분석하기를 누르면 새 제출 버전으로 서류만 요청하고 이전 제출본과 PDF는 그대로 둔다")
     void requestsNewSubmissionVersion() {
         Owner owner = owner();
         String posting = completePosting(owner, "a.pdf");
+        accepted(analyze(owner.auth(), posting));
         completeJd(owner, posting, 1, "OK");
-        accepted(submit(owner.auth(), posting));
-        documentRequest(posting, 1, 1);
+        failDocument(owner, posting, documentRequest(posting, 1, 1));
         String firstKey = keyOf("a.pdf");
 
         saveFinalEssay(owner.auth(), posting, "수정 답변");
         assertThat(writePortfolio(owner.auth(), HttpMethod.PATCH, posting, null, "b.pdf").getStatusCode())
                 .isEqualTo(HttpStatus.OK);
-        JsonNode data = accepted(submit(owner.auth(), posting));
+        JsonNode data = accepted(analyze(owner.auth(), posting));
 
-        assertThat(data.path("submissionVersion").asInt()).isEqualTo(2);
-        assertThat(data.path("analysisStatus").asText()).isEqualTo("REQUESTED");
+        assertThat(data.path("requestedStage").asText()).isEqualTo("DOCUMENT");
+        assertThat(submissionsOf(posting)).extracting(PostingDocumentSubmission::getSubmissionVersion).containsExactly(1, 2);
         JsonNode request = documentRequest(posting, 1, 2);
         assertThat(request.at("/data/essay/0/answer").asText()).isEqualTo("수정 답변");
         assertThat(request.at("/data/portfolio/file/key").asText()).isEqualTo(keyOf("b.pdf"));
         expectRequests(posting, DOCUMENT_REQUESTED, 2);
+        expectRequests(posting, JD_REQUESTED, 1);
         List<PostingDocumentSubmission> all = submissionsOf(posting);
         assertThat(all.get(0).getSnapshot().get("essay")).isEqualTo(List.of(Map.of("question", "지원 동기", "answer", "최종 답변")));
         assertThat(all.get(0).getPortfolioFileKey()).isEqualTo(firstKey);
@@ -643,20 +673,24 @@ class PostingDocumentSubmissionHttpTest {
     }
 
     @Test
-    @DisplayName("F. 공고를 고치면 이전 JD 결과로 요청하지 않고, 늦은 이전 회신을 무시한 뒤 새 JD 성공 때 기존 제출본으로 다시 요청한다")
+    @DisplayName("F. JD 실패 뒤 공고를 고치면 이전 JD 결과로 요청하지 않고, 늦은 이전 회신을 무시한 뒤 새 JD 성공 때 확정한 제출본으로 서류를 요청한다")
     void requestsAgainForNewJdVersion() {
         Owner owner = owner();
         String posting = completePosting(owner, "a.pdf");
-        JsonNode firstJd = completeJd(owner, posting, 1, "OK");
-        accepted(submit(owner.auth(), posting));
-        documentRequest(posting, 1, 1);
+        accepted(analyze(owner.auth(), posting));
+        JsonNode firstJd = jdRequest(posting, 1);
+        jdService.complete(firstJd.path("event_id").asText(), new PostingJdAnalysisCompletedData(applicantId(owner),
+                posting, 1, PostingJdAnalysisCompletedData.Outcome.FAILED,
+                new PostingJdAnalysisCompletedData.Failure("JD_ANALYSIS", "INTERNAL"),
+                null, null, null, null, List.of(), List.of(), List.of(), List.of()));
 
-        postings.update(owner.publicId(), posting, new ApplicantJobPostingUpdateRequestDTO(null, null, "변경 본문", null, false));
+        ResponseEntity<JsonNode> patched = http.exchange(POSTINGS + "/" + posting, HttpMethod.PATCH,
+                new HttpEntity<>("{\"description\":\"변경 본문\"}", json(owner.auth())), JsonNode.class);
+        assertThat(patched.getBody().at("/data/jdVersion").asInt()).isEqualTo(2);
+        expectRequests(posting, JD_REQUESTED, 1);
+        assertThat(accepted(analyze(owner.auth(), posting)).path("requestedStage").asText()).isEqualTo("JD");
         JsonNode secondJd = jdRequest(posting, 2);
-        JsonNode waiting = accepted(submit(owner.auth(), posting));
-
-        assertThat(waiting.path("changed").asBoolean()).isFalse();
-        assertThat(waiting.path("analysisStatus").asText()).isEqualTo("WAITING_JD");
+        assertThat(secondJd.at("/data/description").asText()).isEqualTo("변경 본문");
         assertThat(jdAnalyses.findCurrent(postingId(posting), 1)).isEmpty();
         // 이전 버전의 늦은 회신(jd_version 있음·없음)은 같은 리스너가 먼저 처리하고 무시한다.
         replyJd(firstJd, owner, posting, "OK", 1);
@@ -666,51 +700,56 @@ class PostingDocumentSubmissionHttpTest {
         JsonNode request = documentRequest(posting, 2, 1);
         assertSameDocuments(request, onlySubmission(posting));
         assertThat(attemptService.acceptedEventId(postingId(posting), Stage.JD))
-                .contains(firstJd.path("event_id").asText());
-        expectRequests(posting, DOCUMENT_REQUESTED, 2);
-        assertThat(analysisCount(posting)).isEqualTo(2);
-        assertThat(accepted(submit(owner.auth(), posting)).path("analysisStatus").asText()).isEqualTo("REQUESTED");
+                .contains(secondJd.path("event_id").asText());
+        expectRequests(posting, DOCUMENT_REQUESTED, 1);
+        assertThat(analysisCount(posting)).isEqualTo(1);
+        assertError(submit(owner.auth(), posting), HttpStatus.CONFLICT, "POSTING_ANALYSIS_IN_PROGRESS");
     }
 
     @Test
-    @DisplayName("G. 같은 서류를 반복 제출해도 제출 버전과 요청은 하나다")
+    @DisplayName("G. 같은 서류를 반복 제출해도 제출 버전은 하나이고 요청하지 않으며, 분석하기는 그 제출본을 재사용하고 진행 중 재요청은 거절한다")
     void doesNotRepeatSameDocuments() {
         Owner owner = owner();
         String posting = completePosting(owner, "a.pdf");
-        completeJd(owner, posting, 1, "OK");
 
         for (int attempt = 0; attempt < 3; attempt++) {
             JsonNode data = accepted(submit(owner.auth(), posting));
             assertThat(data.path("submissionVersion").asInt()).isEqualTo(1);
             assertThat(data.path("changed").asBoolean()).isEqualTo(attempt == 0);
-            assertThat(data.path("analysisStatus").asText()).isEqualTo("REQUESTED");
+            assertThat(data.path("analysisStatus").asText()).isEqualTo("NOT_REQUESTED");
         }
+        expectRequests(posting, JD_REQUESTED, 0);
 
+        accepted(analyze(owner.auth(), posting));
+        assertError(analyze(owner.auth(), posting), HttpStatus.CONFLICT, "POSTING_ANALYSIS_IN_PROGRESS");
+        completeJd(owner, posting, 1, "OK");
+        documentRequest(posting, 1, 1);
+        assertError(analyze(owner.auth(), posting), HttpStatus.CONFLICT, "POSTING_ANALYSIS_IN_PROGRESS");
+
+        expectRequests(posting, JD_REQUESTED, 1);
         expectRequests(posting, DOCUMENT_REQUESTED, 1);
         assertThat(submissionsOf(posting)).hasSize(1);
         assertThat(analysisCount(posting)).isEqualTo(1);
     }
 
     @Test
-    @DisplayName("H. 제출이나 JD 성공 처리의 트랜잭션이 롤백되면 요청 행도 요청 이벤트도 남지 않는다")
+    @DisplayName("H. 분석하기나 JD 성공 처리의 트랜잭션이 롤백되면 제출본·요청 행도 요청 이벤트도 남지 않는다")
     void publishesNothingOnRollback() {
         Owner owner = owner();
         TransactionTemplate transactions = new TransactionTemplate(transactionManager);
-        String submitted = completePosting(owner, "a.pdf");
-        completeJd(owner, submitted, 1, "OK");
+        String requested = completePosting(owner, "a.pdf");
 
         transactions.executeWithoutResult(status -> {
-            assertThat(submissionService.submit(owner.publicId(), submitted).analysisStatus().name())
-                    .isEqualTo("REQUESTED");
+            assertThat(analysisRequests.request(owner.publicId(), requested).requestedStage()).isEqualTo(Stage.JD);
             status.setRollbackOnly();
         });
 
-        assertThat(submissionsOf(submitted)).isEmpty();
-        assertThat(analysisCount(submitted)).isZero();
-        expectRequests(submitted, DOCUMENT_REQUESTED, 0);
+        assertThat(submissionsOf(requested)).isEmpty();
+        assertThat(jdAnalyses.findByPosting_JobPostingIdAndJdVersion(postingId(requested), 1)).isEmpty();
+        expectRequests(requested, JD_REQUESTED, 0);
 
         String waiting = completePosting(owner, "b.pdf");
-        accepted(submit(owner.auth(), waiting));
+        accepted(analyze(owner.auth(), waiting));
         JsonNode jdRequest = jdRequest(waiting, 1);
         transactions.executeWithoutResult(status -> {
             jdService.complete(jdRequest.path("event_id").asText(), new PostingJdAnalysisCompletedData(
@@ -820,6 +859,26 @@ class PostingDocumentSubmissionHttpTest {
                 EventRoutingKeys.from(EventType.POSTING_JD_ANALYSIS_COMPLETED), envelope);
     }
 
+    /** AI 대신 서류 분석 실패 회신을 보내고 요청 행이 FAILED가 될 때까지 기다린다. */
+    private void failDocument(Owner owner, String posting, JsonNode request) {
+        Map<String, Object> data = new HashMap<>();
+        data.put("applicant_id", applicantId(owner));
+        data.put("posting_public_id", posting);
+        data.put("jd_version", request.at("/data/jd_version").asInt());
+        data.put("submission_version", request.at("/data/submission_version").asInt());
+        data.put("outcome", "FAILED");
+        data.put("error", Map.of("stage", "DOCUMENT", "code", "INTERNAL"));
+        data.put("portfolio_status", "pdf");
+        var envelope = EventEnvelope.result(EventType.POSTING_DOCUMENT_ANALYSIS_COMPLETED, data,
+                UUID.randomUUID().toString(), request.path("event_id").asText());
+        rabbit.convertAndSend(rabbitProperties.domainExchange(),
+                EventRoutingKeys.from(EventType.POSTING_DOCUMENT_ANALYSIS_COMPLETED), envelope);
+        await().atMost(Duration.ofSeconds(10)).until(() -> "FAILED".equals(jdbc.queryForObject(
+                "select status from posting_document_analyses where job_posting_id = ? and jd_version = ? "
+                        + "and submission_version = ?", String.class, postingId(posting),
+                request.at("/data/jd_version").asInt(), request.at("/data/submission_version").asInt())));
+    }
+
     /** 요청 data의 서류 필드가 제출본 스냅샷과 같다. */
     private void assertSameDocuments(JsonNode request, PostingDocumentSubmission submission) {
         JsonNode documents = request.path("data").deepCopy();
@@ -910,6 +969,11 @@ class PostingDocumentSubmissionHttpTest {
     private ResponseEntity<JsonNode> submit(HttpHeaders auth, String posting) {
         return http.exchange(POSTINGS + "/" + posting + "/documents/submit", HttpMethod.POST,
                 new HttpEntity<>(auth), JsonNode.class);
+    }
+
+    private ResponseEntity<JsonNode> analyze(HttpHeaders auth, String posting) {
+        return http.exchange(POSTINGS + "/" + posting + "/analysis", HttpMethod.POST, new HttpEntity<>(auth),
+                JsonNode.class);
     }
 
     private ResponseEntity<JsonNode> writePortfolio(HttpHeaders auth, HttpMethod method, String posting,

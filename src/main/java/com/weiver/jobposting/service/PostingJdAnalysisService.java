@@ -6,6 +6,7 @@ import com.weiver.global.event.publisher.DomainEventPublisher;
 import com.weiver.global.event.util.EventIds;
 import com.weiver.jobposting.domain.ApplicantJobPosting;
 import com.weiver.jobposting.domain.PostingAnalysisAttempt;
+import com.weiver.jobposting.domain.PostingDocumentSubmission;
 import com.weiver.jobposting.domain.PostingJdAnalysis;
 import com.weiver.jobposting.dto.response.PostingJdAnalysisResponseDTO;
 import com.weiver.jobposting.event.PostingJdInput;
@@ -16,12 +17,14 @@ import com.weiver.jobposting.repository.PostingAnalysisAttemptRepository;
 import com.weiver.jobposting.repository.PostingJdAnalysisRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+
+import java.util.Objects;
+import java.util.Optional;
 
 @Slf4j
 @Service
@@ -34,6 +37,7 @@ public class PostingJdAnalysisService {
     private final ApplicantJobPostingService postingService;
     private final PostingDocumentAnalysisRequestService documentAnalysisRequests;
     private final PostingAnalysisAttemptRepository attempts;
+    private final PostingAnalysisAttemptService attemptService;
 
     @Transactional(readOnly = true)
     public PostingJdAnalysisResponseDTO get(String applicantPublicId, String postingPublicId) {
@@ -44,15 +48,46 @@ public class PostingJdAnalysisService {
                 .orElseGet(() -> new PostingJdAnalysisResponseDTO(version, "NOT_REQUESTED", null, null));
     }
 
-    @EventListener
+    /**
+     * 현재 JD 버전의 첫 요청. '분석하기'에서 확정한 제출본을 시도에 붙여, JD가 성공하면 그 제출본으로 서류 분석을 잇는다.
+     * 요청 행과 시도를 저장하고 커밋 후 발행한다.
+     */
     @Transactional(propagation = Propagation.MANDATORY)
-    public void request(PostingJdInput input) {
-        var envelope = EventEnvelope.request(EventType.POSTING_JD_ANALYSIS_REQUESTED,
-                PostingJdAnalysisRequestedData.from(input), EventIds.newEventId());
-        var analysis = analyses.save(new PostingJdAnalysis(postings.getReferenceById(input.postingId()),
-                input.jdVersion(), envelope.eventId(), envelope.occurredAt()));
-        attempts.save(PostingAnalysisAttempt.first(analysis, null));
-        // 공고와 요청이 이미 커밋됐으므로 전송 오류가 등록·수정 응답을 실패로 바꾸지 않게 한다.
+    public PostingJdAnalysis requestFor(ApplicantJobPosting lockedPosting, PostingDocumentSubmission submission) {
+        var envelope = envelopeOf(lockedPosting);
+        var analysis = analyses.save(new PostingJdAnalysis(lockedPosting, lockedPosting.getJdVersion(),
+                envelope.eventId(), envelope.occurredAt()));
+        attempts.save(PostingAnalysisAttempt.first(analysis, submission));
+        publishAfterCommit(envelope);
+        return analysis;
+    }
+
+    /**
+     * 실패가 확정된 현재 JD 입력을 새 요청 ID로 다시 연다. 봉투를 먼저 만들어 그 ID·시각으로 시도를 남긴다.
+     * 다시 열 수 없거나 시도에 붙은 제출본이 확정한 제출본과 다르면 빈 값이다(호출자가 거절해 트랜잭션을 롤백한다).
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<PostingAnalysisAttempt> retry(ApplicantJobPosting lockedPosting,
+                                                  PostingDocumentSubmission submission) {
+        var envelope = envelopeOf(lockedPosting);
+        Optional<PostingAnalysisAttempt> attempt = attemptService.retryFailed(lockedPosting.getPublicId(),
+                lockedPosting.getApplicant().getApplicantId(), PostingAnalysisAttempt.Stage.JD,
+                envelope.eventId(), envelope.occurredAt());
+        if (attempt.isEmpty()
+                || !Objects.equals(attempt.get().getSubmissionVersion(), submission.getSubmissionVersion())) {
+            return Optional.empty();
+        }
+        publishAfterCommit(envelope);
+        return attempt;
+    }
+
+    private static EventEnvelope<PostingJdAnalysisRequestedData> envelopeOf(ApplicantJobPosting posting) {
+        return EventEnvelope.request(EventType.POSTING_JD_ANALYSIS_REQUESTED,
+                PostingJdAnalysisRequestedData.from(PostingJdInput.from(posting)), EventIds.newEventId());
+    }
+
+    /** 요청이 이미 커밋됐으므로 전송 오류가 호출 경로를 실패로 바꾸지 않게 한다(#248과 같음). */
+    private void publishAfterCommit(EventEnvelope<PostingJdAnalysisRequestedData> envelope) {
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
             public void afterCommit() {
@@ -101,10 +136,9 @@ public class PostingJdAnalysisService {
                 posting.getJobPostingId(), PostingJdAnalysis.Status.SUCCEEDED);
         analysis.succeed(data.jdStatus(), data.result());
         attempt.finishJd(first);
-        // 서류가 먼저 제출됐으면 같은 공고 잠금 안에서 서류 분석을 요청한다(INSUFFICIENT 포함).
-        if (attempt.getSubmissionVersion() == null) {
-            documentAnalysisRequests.requestIfReady(posting);
-        } else {
+        // '분석하기'에서 제출본을 확정한 시도만 같은 공고 잠금 안에서 서류 분석을 잇는다(INSUFFICIENT 포함).
+        // 제출본이 없는 시도(버튼 도입 전 자동 요청)는 사용자가 다시 '분석하기'를 눌러야 서류를 요청한다.
+        if (attempt.getSubmissionVersion() != null) {
             documentAnalysisRequests.requestIfReady(posting, attempt.getSubmissionVersion());
         }
     }

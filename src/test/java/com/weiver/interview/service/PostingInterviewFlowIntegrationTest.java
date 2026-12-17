@@ -92,10 +92,14 @@ import com.weiver.interview.repository.InterviewSessionRepository;
 import com.weiver.interview.type.InterviewSessionStatus;
 import com.weiver.interview.websocket.InterviewWebSocketController;
 import com.weiver.jobposting.dto.request.ApplicantJobPostingRequestDTO;
+import com.weiver.jobposting.service.PostingAnalysisAttemptService;
+import com.weiver.jobposting.service.PostingEditLockService;
 import com.weiver.jobposting.service.ApplicantJobPostingService;
 import com.weiver.jobposting.service.PostingDocumentAnalysisRequestService;
 import com.weiver.jobposting.service.PostingDocumentSnapshotService;
 import com.weiver.jobposting.service.PostingJdAnalysisService;
+import com.weiver.jobposting.service.PostingAnalysisRequestService;
+import com.weiver.jobposting.service.PostingDocumentSubmissionService;
 import com.weiver.jobposting.event.handler.PostingJdAnalysisCompletedHandler;
 import com.weiver.jobposting.controller.PostingJdAnalysisController;
 import com.weiver.jobposting.dto.request.ApplicantJobPostingUpdateRequestDTO;
@@ -228,7 +232,8 @@ class PostingInterviewFlowIntegrationTest {
             InterviewQuestionVoiceService.class, SpeechTtsExecutor.class,
             PostingJdAnalysisController.class, PostingJdAnalysisService.class, PostingJdAnalysisCompletedHandler.class,
             PostingDocumentAnalysisRequestService.class, PostingDocumentSnapshotService.class,
-            ResumeService.class, ResumeItemService.class, ApplicantProvider.class, ApplicantJobPostingService.class,
+            PostingDocumentSubmissionService.class, PostingAnalysisRequestService.class,
+            ResumeService.class, ResumeItemService.class, ApplicantProvider.class, ApplicantJobPostingService.class, PostingEditLockService.class, PostingAnalysisAttemptService.class,
             ApplicantJobPostingEssayService.class, ApplicationPortfolioService.class, ApplicantAnalysisSubmissionService.class,
             ApplicantAnalysisSnapshotService.class, CulturefitAxisService.class, AiRoundtripMetrics.class,
             RabbitTopologyConfig.class, RabbitMessageConfig.class, DomainEventPublisher.class, DomainEventListener.class,
@@ -293,6 +298,7 @@ class PostingInterviewFlowIntegrationTest {
     @Autowired private TechnicalSkillReportRepository technicalSkillReportRepository;
     @Autowired private InterviewSessionRepository sessionRepository;
     @Autowired private PostingJdAnalysisRepository jdAnalyses;
+    @Autowired private PostingAnalysisRequestService analysisRequests;
     @Autowired private JdbcTemplate jdbcTemplate;
     @Autowired private PlatformTransactionManager transactionManager;
 
@@ -311,9 +317,8 @@ class PostingInterviewFlowIntegrationTest {
         String postingA = postings.create(ownerId, postingRequest("회사 A")).postingPublicId();
         String postingB = postings.create(ownerId, postingRequest("회사 B")).postingPublicId();
         String postingWithoutResume = postings.create(ownerId, postingRequest("회사 C")).postingPublicId();
-        JsonNode firstJd = nextJd(postingA);
-        JsonNode otherJd = nextJd(postingB);
-        JsonNode failedJd = nextJd(postingWithoutResume);
+        // #265: 공고 등록은 JD 분석을 요청하지 않는다.
+        assertThat(rabbit.receive(rabbitProperties.aiQueue(), 500)).isNull();
         InterviewSession legacy = sessionRepository.save(InterviewSession.builder()
                 .applicant(owner).quarter("2026Q2").sessionStatus(InterviewSessionStatus.REPORT_COMPLETED).build());
 
@@ -348,8 +353,7 @@ class PostingInterviewFlowIntegrationTest {
         prepareCompletedApplicantAnalysis(owner);
 
         HttpHeaders applicantHeaders = loginAndRefresh(owner.getEmail());
-        verifyJdAnalysis(owner, other, postingA, postingB, postingWithoutResume,
-                firstJd, otherJd, failedJd, applicantHeaders);
+        verifyJdAnalysis(owner, other, postingA, postingB, postingWithoutResume, applicantHeaders);
         var frames = new LinkedBlockingQueue<JsonNode>();
         var subscribed = new AtomicBoolean();
         WebSocketStompClient client = new WebSocketStompClient(new StandardWebSocketClient());
@@ -602,13 +606,14 @@ class PostingInterviewFlowIntegrationTest {
         return request;
     }
 
+    /** #265: JD 분석은 '분석하기'로만 요청하고, 진행 중·JD 성공 뒤에는 공고 수정을 거절한다. */
     private void verifyJdAnalysis(Applicant owner, Applicant other, String a, String b, String c,
-                                  JsonNode first, JsonNode second, JsonNode third, HttpHeaders headers) throws Exception {
+                                  HttpHeaders headers) throws Exception {
         String path = "/api/job-postings/" + a + "/jd-analysis";
         String user = owner.getPublicId();
         Long id = owner.getApplicantId();
         Long pk = postingIdOf(a);
-        assertThat(get(headers, path).path("status").asText()).isEqualTo("REQUESTED");
+        assertThat(get(headers, path).path("status").asText()).isEqualTo("NOT_REQUESTED");
         assertThat(jdAnalyses.findCurrent(pk, 1)).isEmpty();
         var foreign = new HttpHeaders();
         foreign.setBearerAuth(tokens.createAccessToken(other.getPublicId(), UserRole.APPLICANT, 0));
@@ -624,66 +629,63 @@ class PostingInterviewFlowIntegrationTest {
         postings.update(user, a, new ApplicantJobPostingUpdateRequestDTO(null, null, null, "https://example.org", true));
         new TransactionTemplate(transactionManager).executeWithoutResult(tx -> {
             postings.update(user, a, change);
-            assertThat(jdAnalyses.findByPosting_JobPostingIdAndJdVersion(pk, 2)).isPresent();
-            assertThat(rabbit.receive(rabbitProperties.aiQueue(), 200)).isNull();
+            assertThat(jdAnalyses.findByPosting_JobPostingIdAndJdVersion(pk, 2)).isEmpty();
             tx.setRollbackOnly();
         });
+        postings.update(user, a, change);
+        postings.update(user, a, change);
+        // 등록·수정은 요청하지 않는다.
+        assertThat(rabbit.receive(rabbitProperties.aiQueue(), 300)).isNull();
         assertThat(jdAnalyses.findByPosting_JobPostingIdAndJdVersion(pk, 2)).isEmpty();
-        assertThat(rabbit.receive(rabbitProperties.aiQueue(), 200)).isNull();
-        postings.update(user, a, change);
-        postings.update(user, a, change);
+
+        // 이력서가 없는 공고는 분석하기를 거절하고 아무것도 발행하지 않는다.
+        assertBusiness(() -> analysisRequests.request(user, c), ErrorCode.POSTING_DOCUMENTS_INCOMPLETE);
+        analysisRequests.request(user, a);
         var current = nextJd(a);
         assertThat(current.at("/data/description").asText()).isEqualTo("변경 본문");
         assertThat(jdAnalyses.findByPosting_JobPostingIdAndJdVersion(pk, 2).orElseThrow().getEventId())
                 .isEqualTo(current.path("event_id").asText());
+        analysisRequests.request(user, b);
+        var failed = nextJd(b);
+        // 분석 중에는 공고를 고칠 수 없다.
+        assertBusiness(() -> postings.update(user, a, new ApplicantJobPostingUpdateRequestDTO("새 회사", null, null, null, false)),
+                ErrorCode.POSTING_ANALYSIS_IN_PROGRESS);
 
-        reply(first, EventType.POSTING_JD_ANALYSIS_COMPLETED,
-                Map.of("applicant_id", id, "posting_public_id", a, "outcome", "SUCCEEDED", "jd_status", "INSUFFICIENT"));
         reply(current, EventType.POSTING_JD_ANALYSIS_COMPLETED,
                 Map.of("applicant_id", id, "posting_public_id", a, "outcome", "SUCCEEDED", "jd_status", "OK",
                         "job", "기획", "role", "제품", "tech_stack", List.of(),
                         "culture_signals", List.of(Map.of("text", "협업", "source_url", "https://example.org"))));
-        reply(second, EventType.POSTING_JD_ANALYSIS_COMPLETED,
-                Map.of("applicant_id", id, "posting_public_id", b, "outcome", "SUCCEEDED", "jd_status", "INSUFFICIENT"));
-        reply(third, EventType.POSTING_JD_ANALYSIS_COMPLETED,
-                Map.of("applicant_id", id, "posting_public_id", c, "outcome", "FAILED",
+        reply(failed, EventType.POSTING_JD_ANALYSIS_COMPLETED,
+                Map.of("applicant_id", id, "posting_public_id", b, "outcome", "FAILED",
                         "error", Map.of("stage", "JD", "code", "INVALID")));
         await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
             assertThat(jdAnalyses.findCurrent(pk, 2)).isPresent();
-            assertThat(jdAnalyses.findCurrent(postingIdOf(b), 1).orElseThrow().getJdStatus().name()).isEqualTo("INSUFFICIENT");
-            assertThat(get(headers, "/api/job-postings/" + c + "/jd-analysis").path("status").asText()).isEqualTo("FAILED");
+            assertThat(get(headers, "/api/job-postings/" + b + "/jd-analysis").path("status").asText()).isEqualTo("FAILED");
         });
         var result = get(headers, path);
         assertThat(result.path("jdVersion").asInt()).isEqualTo(2);
         assertThat(result.path("jdStatus").asText()).isEqualTo("OK");
         assertThat(result.at("/result/cultureSignals/0/sourceUrl").asText()).isEqualTo("https://example.org");
-        assertThat(jdAnalyses.findCurrent(pk, 1)).isEmpty();
-        var previous = jdAnalyses.findByPosting_JobPostingIdAndJdVersion(pk, 1).orElseThrow();
-        assertThat(previous.getStatus().name()).isEqualTo("REQUESTED");
-        assertThat(previous.getFinishedAt()).isNull();
-        assertThat(previous.getResult()).isNull();
-        assertThat(jdAnalyses.findCurrent(postingIdOf(c), 1)).isEmpty();
-        assertThat(jdAnalyses.findByPosting_JobPostingIdAndJdVersion(postingIdOf(c), 1)
+        assertThat(jdAnalyses.findByPosting_JobPostingIdAndJdVersion(postingIdOf(b), 1)
                 .orElseThrow().getErrorCode()).isEqualTo("INVALID");
+        // A의 JD 성공은 분석하기에서 확정한 제출본으로 서류 분석을 잇는다.
+        var document = objectMapper.readTree(rabbit.receive(rabbitProperties.aiQueue(), 10_000).getBody());
+        assertThat(document.path("event_type").asText()).isEqualTo("POSTING_DOCUMENT_ANALYSIS_REQUESTED");
+        assertThat(document.at("/data/posting_public_id").asText()).isEqualTo(a);
+        assertThat(document.at("/data/jd_version").asInt()).isEqualTo(2);
+        assertThat(document.at("/data/submission_version").asInt()).isEqualTo(1);
 
-        // 성공했던 버전도 공고 변경 직후부터 준비 검사에서 제외한다.
-        postings.update(user, b, change);
-        nextJd(b);
-        assertThat(jdAnalyses.findCurrent(postingIdOf(b), 1)).isEmpty();
-        assertThat(jdAnalyses.findCurrent(postingIdOf(b), 2)).isEmpty();
-        assertThat(get(headers, "/api/job-postings/" + b + "/jd-analysis").path("status").asText())
-                .isEqualTo("REQUESTED");
+        // JD가 성공한 공고는 서류 분석이 진행 중이어도 고칠 수 없고(JD 잠금 우선), 실패한 공고는 고친 뒤 새 JD 버전으로 다시 요청한다.
+        assertBusiness(() -> postings.update(user, a, change), ErrorCode.POSTING_JD_LOCKED);
         postings.update(user, b, new ApplicantJobPostingUpdateRequestDTO("새 회사", null, null, null, false));
+        assertThat(rabbit.receive(rabbitProperties.aiQueue(), 300)).isNull();
+        analysisRequests.request(user, b);
         var company = nextJd(b);
         assertThat(company.at("/data/company_name").asText()).isEqualTo("새 회사");
-        assertThat(company.at("/data/description").asText()).isEqualTo("변경 본문");
-        postings.update(user, b, new ApplicantJobPostingUpdateRequestDTO(null, "새 직무", null, null, false));
-        var position = nextJd(b);
-        assertThat(position.at("/data/company_name").asText()).isEqualTo("새 회사");
-        assertThat(position.at("/data/position_name").asText()).isEqualTo("새 직무");
-        assertThat(position.at("/data/description").asText()).isEqualTo("변경 본문");
-        assertThat(position.path("event_id")).isNotEqualTo(company.path("event_id"));
-        assertThat(get(headers, "/api/job-postings/" + b + "/jd-analysis").path("jdVersion").asInt()).isEqualTo(4);
+        assertThat(company.path("event_id")).isNotEqualTo(failed.path("event_id"));
+        assertThat(get(headers, "/api/job-postings/" + b + "/jd-analysis").path("jdVersion").asInt()).isEqualTo(2);
+        assertThat(get(headers, "/api/job-postings/" + b + "/jd-analysis").path("status").asText())
+                .isEqualTo("REQUESTED");
 
         var constraints = jdbcTemplate.queryForList("""
                 select pg_get_constraintdef(oid) from pg_constraint

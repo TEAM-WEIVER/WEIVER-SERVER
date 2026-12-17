@@ -89,11 +89,11 @@ public class ResumeService {
     }
 
     /**
-     * 공고별 이력서 항목 쓰기용. 공고 행을 먼저 잠가 같은 공고의 서류 제출과 직렬화한다.
-     * 자기소개서·포트폴리오 쓰기와 같은 순서(공고 행 → 하위 행)로 잠근다.
+     * 공고별 이력서 항목 쓰기용. 공고 행을 먼저 잠가 같은 공고의 서류 제출·분석 요청과 직렬화하고, 분석 진행 중이거나
+     * 서류 분석이 완료된 공고면 거부한다. 자기소개서·포트폴리오 쓰기와 같은 순서(공고 행 → 하위 행)로 잠근다.
      */
     public Resume requireApplicationResumeForUpdate(String applicantPublicId, String postingPublicId) {
-        ApplicantJobPosting posting = applicantJobPostingService.requireOwnedPostingForUpdate(
+        ApplicantJobPosting posting = applicantJobPostingService.requireOwnedPostingForDocumentEdit(
                 applicantPublicId, postingPublicId);
         return resumeRepository.findByJobPosting(posting)
                 .orElseThrow(() -> new BusinessException(ErrorCode.RESUME_NOT_FOUND));
@@ -106,11 +106,12 @@ public class ResumeService {
 
     /**
      * 공고별 이력서를 만든다. MASTER면 같은 트랜잭션에서 마스터 항목을 새 PK로 복사하므로 복사 중 실패하면 헤더도 롤백된다.
-     * 마스터가 없으면 항목 없이 만들고 마스터는 만들지 않는다.
+     * 마스터가 없으면 항목 없이 만들고 마스터는 만들지 않는다. 항목 쓰기와 같이 공고 행을 잠그고 편집 잠금을 검사한다.
      */
     public ResumeResponseDTO createApplicationResume(String applicantPublicId, String postingPublicId,
                                                      ResumeCreateRequestDTO request) {
-        ApplicantJobPosting posting = applicantJobPostingService.requireOwnedPosting(applicantPublicId, postingPublicId);
+        ApplicantJobPosting posting = applicantJobPostingService.requireOwnedPostingForDocumentEdit(
+                applicantPublicId, postingPublicId);
         if (resumeRepository.existsByJobPosting(posting)) {
             throw new BusinessException(ErrorCode.RESUME_ALREADY_EXISTS);
         }

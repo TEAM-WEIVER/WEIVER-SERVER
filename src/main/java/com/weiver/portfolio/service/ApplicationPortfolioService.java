@@ -7,6 +7,7 @@ import com.weiver.global.s3.service.S3Service;
 import com.weiver.jobposting.domain.ApplicantJobPosting;
 import com.weiver.jobposting.repository.PostingDocumentSubmissionRepository;
 import com.weiver.jobposting.service.ApplicantJobPostingService;
+import com.weiver.jobposting.service.PostingEditLockService;
 import com.weiver.portfolio.domain.ApplicationPortfolio;
 import com.weiver.portfolio.dto.response.ApplicationPortfolioFileDTO;
 import com.weiver.portfolio.dto.response.ApplicationPortfolioResponseDTO;
@@ -32,16 +33,18 @@ import java.util.function.Supplier;
 public class ApplicationPortfolioService {
 
     private final ApplicantJobPostingService postingService;
+    private final PostingEditLockService editLock;
     private final ApplicationPortfolioRepository repository;
     private final PostingDocumentSubmissionRepository submissions;
     private final S3Service storage;
     private final TransactionTemplate writes;
 
-    public ApplicationPortfolioService(ApplicantJobPostingService postingService,
+    public ApplicationPortfolioService(ApplicantJobPostingService postingService, PostingEditLockService editLock,
                                        ApplicationPortfolioRepository repository,
                                        PostingDocumentSubmissionRepository submissions, S3Service storage,
                                        PlatformTransactionManager transactionManager) {
         this.postingService = postingService;
+        this.editLock = editLock;
         this.repository = repository;
         this.submissions = submissions;
         this.storage = storage;
@@ -127,10 +130,16 @@ public class ApplicationPortfolioService {
         return postingService.requireOwnedPosting(applicantPublicId, postingPublicId).getJobPostingId();
     }
 
+    /**
+     * 쓰기 트랜잭션 안에서 공고 행을 잠그고 분석 진행 중·서류 분석 완료면 거부한다. 거부로 롤백되면 이미 올린 새 객체는
+     * {@link #write}가 지운다.
+     */
     private ApplicantJobPosting lockOwnedPosting(String applicantPublicId, String postingPublicId) {
         Long postingId = requirePosting(applicantPublicId, postingPublicId);
-        return repository.lockPosting(postingId)
+        ApplicantJobPosting posting = repository.lockPosting(postingId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.JOB_POSTING_NOT_FOUND));
+        editLock.requireDocumentsEditable(posting);
+        return posting;
     }
 
     /**

@@ -23,6 +23,10 @@ import org.springframework.web.bind.annotation.*;
 @RequiredArgsConstructor
 public class ApplicantJobPostingEssayController {
 
+    /** 공고별 서류 편집 잠금(#265) 거절 코드. */
+    static final String DOCUMENT_LOCK_ERRORS = "\n\n- 409 `POSTING_ANALYSIS_IN_PROGRESS`(공고 분석 진행 중) "
+            + "/ 409 `POSTING_DOCUMENTS_LOCKED`(서류 분석이 완료된 공고)";
+
     private final ApplicantJobPostingEssayService service;
 
     @GetMapping
@@ -34,7 +38,7 @@ public class ApplicantJobPostingEssayController {
     }
 
     @PutMapping("/draft")
-    @Operation(summary = "자기소개서 임시저장", description = "문항 배열 전체를 순서대로 저장합니다. 미완성 문항과 답변도 저장할 수 있습니다.")
+    @Operation(summary = "자기소개서 임시저장", description = "문항 배열 전체를 순서대로 저장합니다. 미완성 문항과 답변도 저장할 수 있습니다." + DOCUMENT_LOCK_ERRORS)
     public ResponseEntity<ApiResponse<ApplicantJobPostingEssayResponseDTO>> saveDraft(
             @AuthenticationPrincipal @Parameter(hidden = true) AuthenticatedPrincipal principal,
             @PathVariable String postingPublicId,
@@ -43,7 +47,7 @@ public class ApplicantJobPostingEssayController {
     }
 
     @PutMapping
-    @Operation(summary = "자기소개서 최종 저장", description = "모든 문항과 답변이 필요하며 답변은 문항당 최대 1,500자입니다.")
+    @Operation(summary = "자기소개서 최종 저장", description = "모든 문항과 답변이 필요하며 답변은 문항당 최대 1,500자입니다." + DOCUMENT_LOCK_ERRORS)
     public ResponseEntity<ApiResponse<ApplicantJobPostingEssayResponseDTO>> saveFinal(
             @AuthenticationPrincipal @Parameter(hidden = true) AuthenticatedPrincipal principal,
             @PathVariable String postingPublicId,

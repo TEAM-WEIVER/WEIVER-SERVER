@@ -22,6 +22,8 @@ import com.weiver.global.security.jwt.JwtTokenProvider;
 import com.weiver.global.security.jwt.repository.BlacklistTokenRepository;
 import com.weiver.global.security.jwt.repository.TokenVersionRepository;
 import com.weiver.jobposting.controller.ApplicantJobPostingController;
+import com.weiver.jobposting.service.PostingAnalysisAttemptService;
+import com.weiver.jobposting.service.PostingEditLockService;
 import com.weiver.jobposting.service.ApplicantJobPostingService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -75,7 +77,7 @@ class ResumeHttpTest {
     @EntityScan("com.weiver")
     @EnableJpaRepositories("com.weiver")
     @Import({MasterResumeController.class, ApplicationResumeController.class, ResumeService.class,
-            ResumeItemService.class, ApplicantJobPostingController.class, ApplicantJobPostingService.class,
+            ResumeItemService.class, ApplicantJobPostingController.class, ApplicantJobPostingService.class, PostingEditLockService.class, PostingAnalysisAttemptService.class,
             ApplicantProvider.class, GlobalExceptionHandler.class, CookieProvider.class,
             JpaAuditingConfig.class, QueryDslConfig.class, SecurityConfig.class, CorsConfig.class,
             SwaggerConfig.class, CsrfCookieFilter.class, JwtAuthenticationFilter.class, JwtTokenProvider.class,
