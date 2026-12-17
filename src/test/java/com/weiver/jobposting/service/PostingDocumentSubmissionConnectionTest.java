@@ -12,6 +12,9 @@ import com.weiver.global.config.JpaAuditingConfig;
 import com.weiver.global.config.QueryDslConfig;
 import com.weiver.global.s3.dto.S3ObjectLocation;
 import com.weiver.global.s3.service.S3Service;
+import com.weiver.global.exception.BusinessException;
+import com.weiver.global.exception.ErrorCode;
+import com.weiver.jobposting.domain.PostingAnalysisAttempt;
 import com.weiver.jobposting.dto.request.ApplicantJobPostingRequestDTO;
 import com.weiver.portfolio.service.ApplicationPortfolioService;
 import com.zaxxer.hikari.HikariDataSource;
@@ -39,9 +42,11 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.BDDMockito.willThrow;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -70,10 +75,10 @@ class PostingDocumentSubmissionConnectionTest {
     @EnableAutoConfiguration
     @EntityScan("com.weiver")
     @EnableJpaRepositories("com.weiver")
-    @Import({ApplicantJobPostingService.class, ApplicantProvider.class, ResumeService.class,
+    @Import({ApplicantJobPostingService.class, PostingEditLockService.class, PostingAnalysisAttemptService.class, ApplicantProvider.class, ResumeService.class,
             ApplicantJobPostingEssayService.class, ApplicationPortfolioService.class,
             PostingDocumentSnapshotService.class, PostingDocumentSubmissionService.class,
-            PostingDocumentAnalysisRequestService.class,
+            PostingDocumentAnalysisRequestService.class, PostingJdAnalysisService.class, PostingAnalysisRequestService.class,
             JpaAuditingConfig.class, QueryDslConfig.class})
     static class TestConfig {
 
@@ -98,6 +103,8 @@ class PostingDocumentSubmissionConnectionTest {
     private JdbcTemplate jdbc;
     @Autowired
     private PostingDocumentSubmissionService submissions;
+    @Autowired
+    private PostingAnalysisRequestService analysisRequests;
 
     @MockitoBean
     private S3Service s3;
@@ -105,7 +112,7 @@ class PostingDocumentSubmissionConnectionTest {
     private DomainEventPublisher publisher;
 
     @Test
-    @DisplayName("커넥션 풀이 1개여도 제출과 서류 분석 요청은 커넥션을 더 빌리지 않는다")
+    @DisplayName("커넥션 풀이 1개여도 제출과 '분석하기'의 서류 분석 요청은 커넥션을 더 빌리지 않는다")
     void submitsWithinOneConnection() {
         assertThat(((HikariDataSource) dataSource).getMaximumPoolSize()).isEqualTo(1);
         when(s3.resolveObjectLocation(anyString())).thenAnswer(invocation ->
@@ -125,7 +132,7 @@ class PostingDocumentSubmissionConnectionTest {
                 from applicant_job_postings where public_id = ?
                 """, UUID.randomUUID().toString(), posting);
 
-        // JD 분석 성공은 #248 완료 경로 대신 행으로 준비해 제출 경로의 준비 검사까지 한 커넥션에서 돌게 한다.
+        // JD 분석 성공은 #248 완료 경로 대신 행으로 준비해 '분석하기'의 서류 요청까지 한 커넥션에서 돌게 한다.
         jdbc.update("""
                 insert into posting_jd_analyses
                     (job_posting_id, jd_version, event_id, status, jd_status, requested_at, finished_at)
@@ -136,12 +143,17 @@ class PostingDocumentSubmissionConnectionTest {
         var response = submissions.submit(owner, posting);
 
         assertThat(response.submissionVersion()).isEqualTo(1);
-        assertThat(response.analysisStatus()).isEqualTo(PostingDocumentSubmitStatus.REQUESTED);
+        // #265: 제출은 분석을 요청하지 않는다.
+        assertThat(response.analysisStatus()).isEqualTo(PostingDocumentSubmitStatus.NOT_REQUESTED);
+        verify(publisher, never()).publish(any());
+
+        assertThat(analysisRequests.request(owner, posting).requestedStage())
+                .isEqualTo(PostingAnalysisAttempt.Stage.DOCUMENT);
         verify(publisher).publish(any());
     }
 
     @Test
-    @DisplayName("커밋 뒤 발행이 실패해도 제출은 성공하고 요청 행은 REQUESTED로 남는다(재발행은 하지 않는다)")
+    @DisplayName("커밋 뒤 발행이 실패해도 '분석하기'는 성공하고 요청 행은 REQUESTED로 남는다(재발행은 하지 않는다)")
     void keepsRequestWhenPublishFails() {
         when(s3.resolveObjectLocation(anyString())).thenAnswer(invocation ->
                 Optional.of(new S3ObjectLocation("test-private", invocation.getArgument(0))));
@@ -166,8 +178,14 @@ class PostingDocumentSubmissionConnectionTest {
                 from applicant_job_postings where public_id = ?
                 """, UUID.randomUUID().toString(), posting);
 
-        assertThat(submissions.submit(owner, posting).analysisStatus()).isEqualTo(PostingDocumentSubmitStatus.REQUESTED);
-        assertThat(submissions.submit(owner, posting).analysisStatus()).isEqualTo(PostingDocumentSubmitStatus.REQUESTED);
+        assertThat(submissions.submit(owner, posting).analysisStatus()).isEqualTo(PostingDocumentSubmitStatus.NOT_REQUESTED);
+        verify(publisher, never()).publish(any());
+        assertThat(analysisRequests.request(owner, posting).requestedStage())
+                .isEqualTo(PostingAnalysisAttempt.Stage.DOCUMENT);
+        // 요청 행이 REQUESTED로 남아 진행 중이므로 다시 눌러도 재발행하지 않고 거절한다.
+        assertThatThrownBy(() -> analysisRequests.request(owner, posting))
+                .isInstanceOf(BusinessException.class)
+                .extracting(ex -> ((BusinessException) ex).getCode()).isEqualTo(ErrorCode.POSTING_ANALYSIS_IN_PROGRESS);
 
         verify(publisher, times(1)).publish(any());
         assertThat(jdbc.queryForObject("""

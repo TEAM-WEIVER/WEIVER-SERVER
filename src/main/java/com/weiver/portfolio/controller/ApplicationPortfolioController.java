@@ -27,6 +27,10 @@ import java.net.URI;
 @RequestMapping("/api/job-postings/{postingPublicId}/portfolio")
 public class ApplicationPortfolioController {
 
+    /** 공고별 서류 편집 잠금(#265) 거절 코드. */
+    static final String DOCUMENT_LOCK_ERRORS = "\n\n- 409 `POSTING_ANALYSIS_IN_PROGRESS`(공고 분석 진행 중) "
+            + "/ 409 `POSTING_DOCUMENTS_LOCKED`(서류 분석이 완료된 공고)";
+
     private final ApplicationPortfolioService service;
 
     @GetMapping
@@ -38,7 +42,7 @@ public class ApplicationPortfolioController {
     }
 
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    @Operation(summary = "공고별 PDF 포트폴리오 최초 등록")
+    @Operation(summary = "공고별 PDF 포트폴리오 최초 등록", description = "분석 중이거나 서류 분석이 끝난 공고에서는 바꿀 수 없다." + DOCUMENT_LOCK_ERRORS)
     public ResponseEntity<ApiResponse<Void>> create(
             @PathVariable String postingPublicId,
             @Valid @RequestPart("requestDTO") ApplicationPortfolioTitleRequestDTO request,
@@ -50,7 +54,7 @@ public class ApplicationPortfolioController {
     }
 
     @PatchMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    @Operation(summary = "포트폴리오 제목 수정 또는 PDF 교체")
+    @Operation(summary = "포트폴리오 제목 수정 또는 PDF 교체", description = "분석 중이거나 서류 분석이 끝난 공고에서는 바꿀 수 없다." + DOCUMENT_LOCK_ERRORS)
     public ResponseEntity<ApiResponse<Void>> update(
             @PathVariable String postingPublicId,
             @Valid @RequestPart(name = "requestDTO", required = false) ApplicationPortfolioTitleRequestDTO request,
@@ -61,7 +65,7 @@ public class ApplicationPortfolioController {
     }
 
     @DeleteMapping
-    @Operation(summary = "공고별 포트폴리오 삭제")
+    @Operation(summary = "공고별 포트폴리오 삭제", description = "분석 중이거나 서류 분석이 끝난 공고에서는 바꿀 수 없다." + DOCUMENT_LOCK_ERRORS)
     public ResponseEntity<ApiResponse<Void>> delete(
             @PathVariable String postingPublicId,
             @AuthenticationPrincipal @Parameter(hidden = true) AuthenticatedPrincipal principal) {

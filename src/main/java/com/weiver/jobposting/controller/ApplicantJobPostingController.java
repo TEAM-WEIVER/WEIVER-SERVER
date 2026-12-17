@@ -48,7 +48,9 @@ public class ApplicantJobPostingController {
 
     @Operation(summary = "내 지원 공고 수정",
             description = "생략한 항목은 유지하고 URL만 null로 삭제할 수 있습니다. "
-                    + "회사명·포지션명·본문이 변경되면 JD 버전이 한 번 증가합니다.")
+                    + "회사명·포지션명·본문이 변경되면 JD 버전이 한 번 증가합니다. 수정은 AI 분석을 요청하지 않습니다.\n\n"
+                    + "- 409 `POSTING_JD_LOCKED`(JD 분석이 완료된 공고. 서류 분석이 진행 중이어도 이 코드가 우선) "
+                    + "/ 409 `POSTING_ANALYSIS_IN_PROGRESS`(JD 분석 진행 중)")
     @PatchMapping(value = "/{postingPublicId:" + PUBLIC_ID_PATTERN + "}", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<ApplicantJobPostingUpdatedResponseDTO>> update(
             @AuthenticationPrincipal AuthenticatedPrincipal principal,

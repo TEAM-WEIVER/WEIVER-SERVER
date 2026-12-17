@@ -91,6 +91,11 @@ public enum ErrorCode {
     // ===================== JOB_POSTING =====================
     JOB_POSTING_NOT_FOUND("JOB_POSTING_NOT_FOUND", HttpStatus.NOT_FOUND, "존재하지 않는 공고입니다."),
     POSTING_DOCUMENTS_INCOMPLETE("POSTING_DOCUMENTS_INCOMPLETE", HttpStatus.CONFLICT, "제출에 필요한 공고별 서류가 없습니다."),
+    POSTING_ANALYSIS_IN_PROGRESS("POSTING_ANALYSIS_IN_PROGRESS", HttpStatus.CONFLICT, "분석이 진행 중이라 처리할 수 없습니다."),
+    POSTING_ANALYSIS_ALREADY_COMPLETED("POSTING_ANALYSIS_ALREADY_COMPLETED", HttpStatus.CONFLICT, "이미 분석이 완료된 공고입니다."),
+    POSTING_ANALYSIS_NOT_AVAILABLE("POSTING_ANALYSIS_NOT_AVAILABLE", HttpStatus.CONFLICT, "현재 상태에서는 분석을 요청할 수 없습니다."),
+    POSTING_JD_LOCKED("POSTING_JD_LOCKED", HttpStatus.CONFLICT, "JD 분석이 완료된 공고는 수정할 수 없습니다."),
+    POSTING_DOCUMENTS_LOCKED("POSTING_DOCUMENTS_LOCKED", HttpStatus.CONFLICT, "서류 분석이 완료된 공고의 지원 서류는 수정할 수 없습니다."),
 
     // ===================== INTERVIEW =====================
     INTERVIEW_SESSION_NOT_FOUND("INTERVIEW_SESSION_NOT_FOUND", HttpStatus.NOT_FOUND, "면접 세션을 찾을 수 없습니다."),

@@ -61,7 +61,8 @@ public class ApplicantJobPostingEssayService {
     }
 
     private ApplicantJobPostingEssay loadForWrite(String applicantPublicId, String postingPublicId) {
-        ApplicantJobPosting posting = postingService.requireOwnedPostingForUpdate(applicantPublicId, postingPublicId);
+        // 공고 행을 잠그고 분석 진행 중·서류 분석 완료면 거부한다(임시저장 포함).
+        ApplicantJobPosting posting = postingService.requireOwnedPostingForDocumentEdit(applicantPublicId, postingPublicId);
         return essayRepository.findByJobPosting_JobPostingId(posting.getJobPostingId())
                 .orElseGet(() -> ApplicantJobPostingEssay.builder().jobPosting(posting).build());
     }
