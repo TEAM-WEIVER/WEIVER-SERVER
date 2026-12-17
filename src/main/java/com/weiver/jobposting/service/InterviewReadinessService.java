@@ -1,8 +1,11 @@
 package com.weiver.jobposting.service;
 
 import com.weiver.jobposting.domain.ApplicantJobPosting;
+import com.weiver.jobposting.domain.PostingAnalysisAttempt;
+import com.weiver.jobposting.domain.PostingAnalysisAttempt.Stage;
 import com.weiver.jobposting.domain.PostingDocumentAnalysis;
 import com.weiver.jobposting.domain.PostingJdAnalysis;
+import com.weiver.jobposting.repository.PostingAnalysisAttemptRepository;
 import com.weiver.jobposting.repository.PostingDocumentAnalysisRepository;
 import com.weiver.jobposting.repository.PostingJdAnalysisRepository;
 import com.weiver.jobposting.type.PostingAnalysisGuidanceType;
@@ -13,6 +16,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
+
+import java.util.Optional;
 
 /**
  * 공고별 면접 준비 판정. 공고마다 JD와 서류 분석은 각각 최초 성공 1회만 인정하고, 면접은 서류 분석의 최초 성공 결과로 본다.
@@ -31,6 +36,7 @@ public class InterviewReadinessService {
     private final ApplicantJobPostingService postingService;
     private final PostingJdAnalysisRepository jdAnalyses;
     private final PostingDocumentAnalysisRepository analyses;
+    private final PostingAnalysisAttemptRepository attempts;
 
     /** 조회 API용. 소유한 공고가 아니면 JOB_POSTING_NOT_FOUND다. */
     @Transactional(readOnly = true)
@@ -44,12 +50,19 @@ public class InterviewReadinessService {
         return judge(lockedPosting);
     }
 
+    private Optional<PostingDocumentAnalysis> documentOf(PostingAnalysisAttempt attempt) {
+        return analyses.findByJobPosting_JobPostingIdAndJdVersionAndSubmissionVersion(
+                attempt.getPostingId(), attempt.getJdVersion(), attempt.getSubmissionVersion());
+    }
+
     private InterviewReadiness judge(ApplicantJobPosting posting) {
         Long postingId = posting.getJobPostingId();
         String postingPublicId = posting.getPublicId();
 
         if (!jdAnalyses.existsByPosting_JobPostingIdAndStatus(postingId, PostingJdAnalysis.Status.SUCCEEDED)) {
-            PostingJdAnalysis latestJd = jdAnalyses.findFirstByPosting_JobPostingIdOrderByJdAnalysisIdDesc(postingId)
+            PostingJdAnalysis latestJd = attempts.findFirstByPostingIdAndStageOrderByAttemptIdDesc(postingId, Stage.JD)
+                    .map(PostingAnalysisAttempt::getJdAnalysis)
+                    .or(() -> jdAnalyses.findFirstByPosting_JobPostingIdOrderByJdAnalysisIdDesc(postingId))
                     .orElse(null);
             if (latestJd == null) {
                 return blocked(postingPublicId, PostingAnalysisProgressStatus.NOT_STARTED,
@@ -62,15 +75,18 @@ public class InterviewReadinessService {
                             PostingAnalysisGuidanceType.ANALYSIS_IN_PROGRESS);
         }
 
-        PostingDocumentAnalysis firstSuccess = analyses
-                .findFirstByJobPosting_JobPostingIdAndStatusOrderByFinishedAtAscDocumentAnalysisIdAsc(
-                        postingId, PostingDocumentAnalysisStatus.SUCCEEDED)
+        PostingDocumentAnalysis firstSuccess = attempts.findByPostingIdAndStageAndAcceptedTrue(postingId, Stage.DOCUMENT)
+                .flatMap(this::documentOf)
+                .or(() -> analyses.findFirstByJobPosting_JobPostingIdAndStatusOrderByFinishedAtAscDocumentAnalysisIdAsc(
+                        postingId, PostingDocumentAnalysisStatus.SUCCEEDED))
                 .orElse(null);
         if (firstSuccess != null) {
             return completed(postingPublicId, firstSuccess);
         }
 
-        PostingDocumentAnalysis latest = analyses.findFirstByJobPosting_JobPostingIdOrderByDocumentAnalysisIdDesc(postingId)
+        PostingDocumentAnalysis latest = attempts.findFirstByPostingIdAndStageOrderByAttemptIdDesc(postingId, Stage.DOCUMENT)
+                .flatMap(this::documentOf)
+                .or(() -> analyses.findFirstByJobPosting_JobPostingIdOrderByDocumentAnalysisIdDesc(postingId))
                 .orElse(null);
         if (latest == null) {
             return blocked(postingPublicId, PostingAnalysisProgressStatus.NOT_STARTED,

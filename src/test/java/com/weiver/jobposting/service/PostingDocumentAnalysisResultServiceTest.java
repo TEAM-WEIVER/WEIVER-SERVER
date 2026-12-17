@@ -9,6 +9,7 @@ import com.weiver.jobposting.event.dto.PostingDocumentAnalysisCompletedData;
 import com.weiver.jobposting.event.dto.PostingDocumentAnalysisCompletedData.Failure;
 import com.weiver.jobposting.event.dto.PostingDocumentAnalysisCompletedData.Outcome;
 import com.weiver.jobposting.repository.ApplicantJobPostingRepository;
+import com.weiver.jobposting.repository.PostingAnalysisAttemptRepository;
 import com.weiver.jobposting.repository.PostingDocumentAnalysisRepository;
 import com.weiver.jobposting.repository.PostingDocumentSubmissionRepository;
 import com.weiver.jobposting.type.PostingDocumentAnalysisStatus;
@@ -61,6 +62,8 @@ class PostingDocumentAnalysisResultServiceTest {
     private PostingDocumentSubmissionRepository submissions;
     @Mock
     private PostingDocumentAnalysisRepository analyses;
+    @Mock
+    private PostingAnalysisAttemptRepository attempts;
     @InjectMocks
     private PostingDocumentAnalysisResultService service;
 

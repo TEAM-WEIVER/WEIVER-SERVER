@@ -35,6 +35,9 @@ import com.weiver.global.event.dto.EventType;
 import com.weiver.global.event.publisher.DomainEventPublisher;
 import com.weiver.global.event.util.EventRoutingKeys;
 import com.weiver.global.event.validation.EventEnvelopeValidator;
+import com.weiver.jobposting.domain.PostingAnalysisAttempt;
+import com.weiver.jobposting.domain.PostingAnalysisAttempt.Stage;
+import com.weiver.jobposting.repository.PostingAnalysisAttemptRepository;
 import com.weiver.jobposting.domain.PostingDocumentAnalysis;
 import com.weiver.jobposting.domain.PostingDocumentSubmission;
 import com.weiver.jobposting.domain.PostingJdAnalysis;
@@ -49,6 +52,7 @@ import com.weiver.jobposting.service.PostingDocumentAnalysisRequestService;
 import com.weiver.jobposting.service.PostingDocumentSnapshotService;
 import com.weiver.jobposting.service.PostingDocumentSubmissionService;
 import com.weiver.jobposting.service.PostingJdAnalysisService;
+import com.weiver.jobposting.service.PostingAnalysisAttemptService;
 import com.weiver.portfolio.controller.ApplicationPortfolioController;
 import com.weiver.portfolio.service.ApplicationPortfolioService;
 import org.junit.jupiter.api.BeforeEach;
@@ -145,7 +149,7 @@ class PostingDocumentSubmissionHttpTest {
     @EntityScan("com.weiver")
     @EnableJpaRepositories("com.weiver")
     @EnableConfigurationProperties(RabbitMqProperties.class)
-    @Import({ApplicantJobPostingController.class, ApplicantJobPostingService.class, ApplicantProvider.class,
+    @Import({PostingAnalysisAttemptService.class, ApplicantJobPostingController.class, ApplicantJobPostingService.class, ApplicantProvider.class,
             PostingDocumentSubmissionController.class, PostingDocumentSubmissionService.class,
             PostingDocumentSnapshotService.class, PostingDocumentAnalysisRequestService.class,
             PostingJdAnalysisService.class, PostingJdAnalysisCompletedHandler.class,
@@ -173,6 +177,10 @@ class PostingDocumentSubmissionHttpTest {
         }
     }
 
+    @Autowired
+    private PostingAnalysisAttemptService attemptService;
+    @Autowired
+    private PostingAnalysisAttemptRepository attempts;
     @Autowired
     private TestRestTemplate http;
     @Autowired
@@ -227,6 +235,62 @@ class PostingDocumentSubmissionHttpTest {
             files.remove(invocation.getArgument(0, String.class));
             return null;
         }).when(s3).deleteFileQuietly(anyString());
+    }
+
+    @Test
+    @DisplayName("JD 재시도 중 제출본이 바뀌면 다른 제출본을 자동 분석하지 않는다")
+    void doesNotReplacePinnedSubmission() {
+        Owner owner = owner();
+        String posting = completePosting(owner, "first.pdf");
+        accepted(submit(owner.auth(), posting));
+        Long applicant = applicantId(owner);
+        String first = jdRequest(posting, 1).path("event_id").asText();
+        jdService.complete(first, new PostingJdAnalysisCompletedData(applicant, posting, 1,
+                PostingJdAnalysisCompletedData.Outcome.FAILED,
+                new PostingJdAnalysisCompletedData.Failure("JD_ANALYSIS", "INTERNAL"),
+                null, null, null, null, List.of(), List.of(), List.of(), List.of()));
+        String next = UUID.randomUUID().toString();
+        new TransactionTemplate(transactionManager).executeWithoutResult(status ->
+                attemptService.retryFailed(posting, applicant, Stage.JD, next, OffsetDateTime.now()).orElseThrow());
+        saveFinalEssay(owner.auth(), posting, "다른 답변");
+        assertThat(accepted(submit(owner.auth(), posting)).path("submissionVersion").asInt()).isEqualTo(2);
+        jdService.complete(next, new PostingJdAnalysisCompletedData(applicant, posting, 1,
+                PostingJdAnalysisCompletedData.Outcome.SUCCEEDED, null, PostingJdAnalysis.JdStatus.INSUFFICIENT,
+                null, null, null, List.of(), List.of(), List.of(), List.of()));
+        assertThat(analysisCount(posting)).isZero();
+        expectRequests(posting, DOCUMENT_REQUESTED, 0);
+    }
+
+    @Test
+    @DisplayName("JD 재시도는 제출본을 고정하고 지연 회신을 무시하며 INSUFFICIENT도 최초 성공으로 인정한다")
+    void retriesFailedJdOnce() {
+        Owner owner = owner();
+        String posting = completePosting(owner, "retry.pdf");
+        accepted(submit(owner.auth(), posting));
+        String first = jdRequest(posting, 1).path("event_id").asText();
+        Long applicant = applicantId(owner);
+        var tx = new TransactionTemplate(transactionManager);
+        jdService.complete(first, new PostingJdAnalysisCompletedData(applicant, posting, 1,
+                PostingJdAnalysisCompletedData.Outcome.FAILED,
+                new PostingJdAnalysisCompletedData.Failure("JD_ANALYSIS", "INTERNAL"),
+                null, null, null, null, List.of(), List.of(), List.of(), List.of()));
+        assertThat(attempts.findByEventId(first).orElseThrow().getErrorCode()).isEqualTo("INTERNAL");
+        String next = UUID.randomUUID().toString();
+        var retry = tx.execute(status -> attemptService.retryFailed(posting, applicant, Stage.JD,
+                next, OffsetDateTime.now()).orElseThrow());
+        assertThat(retry.getSubmissionVersion()).isEqualTo(1);
+        var success = new PostingJdAnalysisCompletedData(applicant, posting, 1,
+                PostingJdAnalysisCompletedData.Outcome.SUCCEEDED, null, PostingJdAnalysis.JdStatus.INSUFFICIENT,
+                null, null, null, List.of(), List.of(), List.of(), List.of());
+        jdService.complete(first, success);
+        assertThat(analysisCount(posting)).isZero();
+        jdService.complete(next, success);
+        assertThat(attemptService.acceptedEventId(postingId(posting), Stage.JD)).contains(next);
+        var document = documentRequest(posting, 1, 1);
+        assertThat(attempts.findByEventId(document.path("event_id").asText()).orElseThrow().getStage())
+                .isEqualTo(Stage.DOCUMENT);
+        tx.executeWithoutResult(status -> assertThat(attemptService.retryFailed(posting, applicant,
+                Stage.JD, UUID.randomUUID().toString(), OffsetDateTime.now())).isEmpty());
     }
 
     @Test
@@ -601,6 +665,8 @@ class PostingDocumentSubmissionHttpTest {
 
         JsonNode request = documentRequest(posting, 2, 1);
         assertSameDocuments(request, onlySubmission(posting));
+        assertThat(attemptService.acceptedEventId(postingId(posting), Stage.JD))
+                .contains(firstJd.path("event_id").asText());
         expectRequests(posting, DOCUMENT_REQUESTED, 2);
         assertThat(analysisCount(posting)).isEqualTo(2);
         assertThat(accepted(submit(owner.auth(), posting)).path("analysisStatus").asText()).isEqualTo("REQUESTED");

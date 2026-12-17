@@ -79,4 +79,13 @@ public class PostingJdAnalysis {
         this.errorCode = code;
         this.finishedAt = OffsetDateTime.now();
     }
+
+    void reopenAfterFailure() {
+        if (status != Status.FAILED) {
+            throw new IllegalStateException("실패한 분석만 재시도할 수 있습니다.");
+        }
+        status = Status.REQUESTED;
+        errorStage = errorCode = null;
+        finishedAt = null;
+    }
 }

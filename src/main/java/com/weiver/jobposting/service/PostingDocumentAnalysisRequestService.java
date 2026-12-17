@@ -5,10 +5,12 @@ import com.weiver.global.event.dto.EventType;
 import com.weiver.global.event.publisher.DomainEventPublisher;
 import com.weiver.global.event.util.EventIds;
 import com.weiver.jobposting.domain.ApplicantJobPosting;
+import com.weiver.jobposting.domain.PostingAnalysisAttempt;
 import com.weiver.jobposting.domain.PostingDocumentAnalysis;
 import com.weiver.jobposting.domain.PostingDocumentSubmission;
 import com.weiver.jobposting.domain.PostingJdAnalysis;
 import com.weiver.jobposting.event.dto.PostingDocumentAnalysisRequestedData;
+import com.weiver.jobposting.repository.PostingAnalysisAttemptRepository;
 import com.weiver.jobposting.repository.PostingDocumentAnalysisRepository;
 import com.weiver.jobposting.repository.PostingDocumentSubmissionRepository;
 import com.weiver.jobposting.repository.PostingJdAnalysisRepository;
@@ -38,6 +40,7 @@ public class PostingDocumentAnalysisRequestService {
     private final PostingDocumentAnalysisRepository analyses;
     private final PostingDocumentSnapshotService snapshotService;
     private final DomainEventPublisher publisher;
+    private final PostingAnalysisAttemptRepository attempts;
 
     /**
      * 요청 행이 있거나 새로 만들었으면 그 행을, 아직 준비되지 않았으면 빈 값을 돌려준다.
@@ -45,6 +48,13 @@ public class PostingDocumentAnalysisRequestService {
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public Optional<PostingDocumentAnalysis> requestIfReady(ApplicantJobPosting lockedPosting) {
+        return requestIfReady(lockedPosting, null);
+    }
+
+    /** JD 시도에 제출본을 지정했으면 다른 제출본으로 바꿔 발행하지 않는다. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<PostingDocumentAnalysis> requestIfReady(ApplicantJobPosting lockedPosting,
+                                                            Integer expectedSubmissionVersion) {
         Long postingId = lockedPosting.getJobPostingId();
         int jdVersion = lockedPosting.getJdVersion();
         Optional<PostingJdAnalysis> jd = jdAnalyses.findCurrent(postingId, jdVersion);
@@ -54,6 +64,9 @@ public class PostingDocumentAnalysisRequestService {
             return Optional.empty();
         }
         PostingDocumentSubmission submission = latest.get();
+        if (expectedSubmissionVersion != null && expectedSubmissionVersion != submission.getSubmissionVersion()) {
+            return Optional.empty();
+        }
         Optional<PostingDocumentAnalysis> existing = analyses.findByJobPosting_JobPostingIdAndJdVersionAndSubmissionVersion(
                 postingId, jdVersion, submission.getSubmissionVersion());
         if (existing.isPresent()) {
@@ -66,6 +79,7 @@ public class PostingDocumentAnalysisRequestService {
         var envelope = EventEnvelope.request(EventType.POSTING_DOCUMENT_ANALYSIS_REQUESTED, data, EventIds.newEventId());
         PostingDocumentAnalysis analysis = analyses.saveAndFlush(
                 PostingDocumentAnalysis.request(submission, jd.get(), envelope.eventId(), envelope.occurredAt()));
+        attempts.save(PostingAnalysisAttempt.first(analysis));
         publishAfterCommit(envelope);
         return Optional.of(analysis);
     }
