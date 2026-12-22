@@ -35,7 +35,7 @@ import java.util.Set;
  *
  * <p>시간 초과만으로 분석 실패를 확정하거나 잠금을 풀지 않는다.
  * <ol>
- *   <li>Phase 1 (읽기 트랜잭션, 잠금 없음): 지연 여부를 확인하고 원 요청 event_id 기반 대조 요청을 만든다.</li>
+ *   <li>Phase 1 (기존 이력 누락 시에만 공고 잠금): 지연 여부를 확인하고 원 요청 event_id 기반 대조 요청을 만든다.</li>
  *   <li>Phase 2 (트랜잭션·잠금 밖): {@link PostingAnalysisStatusLookupClient}로 AI 처리 상태와 결과를 대조한다.</li>
  *   <li>Phase 3 (쓰기 트랜잭션, 공고 행 잠금): 완료 회신과의 경합을 재확인한 뒤 기존 성공 재사용·진행 유지·확정 실패만 반영한다.</li>
  * </ol>
@@ -64,7 +64,6 @@ public class PostingAnalysisReconciliationService {
     private final PostingAnalysisAttemptService attemptService;
     private final PostingAnalysisStatusLookupClient lookupClient;
     private final PostingAnalysisRecoveryProperties recoveryProperties;
-    private final TransactionTemplate readTx;
     private final TransactionTemplate writeTx;
 
     public PostingAnalysisReconciliationService(
@@ -89,8 +88,6 @@ public class PostingAnalysisReconciliationService {
         this.attemptService = attemptService;
         this.lookupClient = lookupClient;
         this.recoveryProperties = recoveryProperties;
-        this.readTx = new TransactionTemplate(transactionManager);
-        this.readTx.setReadOnly(true);
         this.writeTx = new TransactionTemplate(transactionManager);
     }
 
@@ -141,8 +138,8 @@ public class PostingAnalysisReconciliationService {
             return new ReconciliationResult(ReconciliationOutcome.SKIPPED_NOT_FOUND, eventId, null, "BLANK_EVENT_ID");
         }
 
-        // Phase 1: 짧은 읽기 트랜잭션으로 지연 여부와 대조 요청 스냅샷만 준비한다.
-        PreparedCheck prepared = readTx.execute(status -> prepareCheck(eventId, now));
+        // Phase 1: 누락된 이력을 복원하고 지연 여부와 대조 요청 스냅샷을 준비한다.
+        PreparedCheck prepared = writeTx.execute(status -> prepareCheck(eventId, now));
         if (prepared.earlyResult() != null) {
             return prepared.earlyResult();
         }
@@ -161,6 +158,12 @@ public class PostingAnalysisReconciliationService {
                     request.originalEventId(), request.stage(), ex.getClass().getSimpleName());
             response = PostingAnalysisStatusCheckCompletedData.unavailable(
                     request.originalEventId(), request.stage(), ex.getClass().getSimpleName());
+        }
+
+        if (!request.originalEventId().equals(response.originalEventId())
+                || !request.stage().equals(response.stage())) {
+            return new ReconciliationResult(ReconciliationOutcome.LOOKUP_FAILED_DEFERRED,
+                    eventId, Stage.valueOf(request.stage()), "LOOKUP_IDENTITY_MISMATCH");
         }
 
         // Phase 3: 공고 행 잠금 안에서 경합을 재확인한 뒤 반영한다.
@@ -193,12 +196,12 @@ public class PostingAnalysisReconciliationService {
         }
         return writeTx.execute(status -> {
             // 잠금 대기 전에 엔티티를 1차 캐시에 올리지 않도록 공고 PK만 먼저 조회한다.
-            Long postingId = attempts.findPostingIdByEventId(eventId).orElse(null);
+            Long postingId = resolvePostingId(eventId);
             if (postingId == null) {
                 return new ReconciliationResult(ReconciliationOutcome.SKIPPED_NOT_FOUND, eventId, null, "ATTEMPT_NOT_FOUND");
             }
             ApplicantJobPosting lockedPosting = postings.findByIdForUpdate(postingId).orElse(null);
-            if (lockedPosting == null) {
+            if (lockedPosting == null || lockedPosting.getApplicant().isDeleted()) {
                 return new ReconciliationResult(ReconciliationOutcome.SKIPPED_NOT_FOUND, eventId, null, "POSTING_NOT_FOUND");
             }
             PostingAnalysisAttempt attempt = attempts.findByEventId(eventId).orElse(null);
@@ -226,14 +229,22 @@ public class PostingAnalysisReconciliationService {
         });
     }
 
+    private Long resolvePostingId(String eventId) {
+        return attempts.findPostingIdByEventId(eventId)
+                .or(() -> attemptService.restoreMissingAttempt(eventId)).orElse(null);
+    }
+
     private PreparedCheck prepareCheck(String eventId, OffsetDateTime now) {
         PostingAnalysisAttempt attempt = attempts.findByEventId(eventId).orElse(null);
+        if (attempt == null && attemptService.restoreMissingAttempt(eventId).isPresent()) {
+            attempt = attempts.findByEventId(eventId).orElse(null);
+        }
         if (attempt == null) {
             return PreparedCheck.early(new ReconciliationResult(
                     ReconciliationOutcome.SKIPPED_NOT_FOUND, eventId, null, "ATTEMPT_NOT_FOUND"));
         }
         ApplicantJobPosting posting = postings.findById(attempt.getPostingId()).orElse(null);
-        if (posting == null) {
+        if (posting == null || posting.getApplicant().isDeleted()) {
             return PreparedCheck.early(new ReconciliationResult(
                     ReconciliationOutcome.SKIPPED_NOT_FOUND, eventId, attempt.getStage(), "POSTING_NOT_FOUND"));
         }
@@ -259,12 +270,12 @@ public class PostingAnalysisReconciliationService {
     private ReconciliationResult applyUnderLock(PostingAnalysisStatusCheckCompletedData response, OffsetDateTime now) {
         String eventId = response.originalEventId();
         // 잠금 대기 전에 엔티티를 1차 캐시에 올리지 않도록 공고 PK만 먼저 조회한다.
-        Long postingId = attempts.findPostingIdByEventId(eventId).orElse(null);
+        Long postingId = resolvePostingId(eventId);
         if (postingId == null) {
             return new ReconciliationResult(ReconciliationOutcome.SKIPPED_NOT_FOUND, eventId, null, "ATTEMPT_NOT_FOUND");
         }
         ApplicantJobPosting lockedPosting = postings.findByIdForUpdate(postingId).orElse(null);
-        if (lockedPosting == null) {
+        if (lockedPosting == null || lockedPosting.getApplicant().isDeleted()) {
             return new ReconciliationResult(
                     ReconciliationOutcome.SKIPPED_NOT_FOUND, eventId, null, "POSTING_NOT_FOUND");
         }

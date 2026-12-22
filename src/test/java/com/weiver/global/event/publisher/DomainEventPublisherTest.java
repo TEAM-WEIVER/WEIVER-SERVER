@@ -188,11 +188,11 @@ class DomainEventPublisherTest {
         publisher.publish(requestEnvelope(), failures::add);
 
         // when
-        completeOnOtherThread(capturedFuture(), new CorrelationData.Confirm(false, "no-route"), null);
+        completeOnOtherThread(capturedFuture(), new CorrelationData.Confirm(false, null), null);
 
         // then
         assertThat(failures).containsExactly(
-                new DomainEventPublisher.PublishFailure("event-1", "BROKER_NACKED", "no-route"));
+                new DomainEventPublisher.PublishFailure("event-1", "BROKER_NACKED", null));
     }
 
     @Test
@@ -277,5 +277,25 @@ class DomainEventPublisherTest {
                 .filter(event -> event.getFormattedMessage().startsWith(messagePrefix))
                 .findFirst()
                 .orElseThrow(() -> new AssertionError("log not found: " + messagePrefix));
+    }
+
+    @Test
+    void returnedMessageFailsEvenWhenAcked() throws Exception {
+        List<DomainEventPublisher.PublishFailure> failures = new ArrayList<>();
+        publisher.publish(requestEnvelope(), failures::add);
+        var future = capturedFuture();
+        correlationDataCaptor.getValue().setReturned(new org.springframework.amqp.core.ReturnedMessage(
+                new Message(new byte[0]), 312, "NO_ROUTE", "domain.events", "missing"));
+        completeOnOtherThread(future, new CorrelationData.Confirm(true, null), null);
+        assertThat(failures).extracting(DomainEventPublisher.PublishFailure::errorCode)
+                .containsExactly("BROKER_RETURNED");
+    }
+
+    @Test
+    void channelShutdownDoesNotConfirmFailure() throws Exception {
+        List<DomainEventPublisher.PublishFailure> failures = new ArrayList<>();
+        publisher.publish(requestEnvelope(), failures::add);
+        completeOnOtherThread(capturedFuture(), new CorrelationData.Confirm(false, "channel shutdown"), null);
+        assertThat(failures).isEmpty();
     }
 }

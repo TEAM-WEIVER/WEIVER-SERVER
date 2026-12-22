@@ -187,7 +187,7 @@ public class PostingAnalysisAttemptService {
     /**
      * 서류 단계의 새 시도(JD 성공 후 최초 시작, 서류 보완 재시도, 동일 입력 재시도)를 잠근 공고 트랜잭션 안에서 연다.
      *
-     * <p>기존 최초 성공 JD 결과를 재사용한다. JD 성공이 없거나, 서류 최초 성공이 이미 있거나, 진행 중인 서류 시도가
+     * <p>현재 버전의 성공 JD 결과를 재사용한다. JD 성공이 없거나, 서류 최초 성공이 이미 있거나, 진행 중인 서류 시도가
      * 있으면 빈 값을 반환한다.
      */
     @Transactional(propagation = Propagation.MANDATORY)
@@ -204,8 +204,9 @@ public class PostingAnalysisAttemptService {
             throw new IllegalArgumentException("공고가 다른 제출본입니다.");
         }
         PostingDocumentSubmission managedSubmission = resolveManagedSubmission(submission);
-        ResolvedAcceptedJd acceptedJd = findAcceptedJd(postingId).orElse(null);
-        if (acceptedJd == null || acceptedJd.analysis().getJdVersion() != lockedPosting.getJdVersion()) {
+        // 과거 다중 성공 공고도 최초 인정 이력은 유지하고 서류에는 현재 버전의 성공 결과를 연결한다.
+        var currentJd = jdAnalyses.findCurrent(postingId, lockedPosting.getJdVersion()).orElse(null);
+        if (currentJd == null) {
             return Optional.empty();
         }
         if (acceptedEventId(postingId, Stage.DOCUMENT).isPresent()
@@ -217,11 +218,11 @@ public class PostingAnalysisAttemptService {
         OffsetDateTime deadlineAt = recoveryProperties.computeDeadline(Stage.DOCUMENT, requestedAt).orElse(null);
         PostingDocumentAnalysis existing = documents
                 .findByJobPosting_JobPostingIdAndJdVersionAndSubmissionVersion(
-                        postingId, acceptedJd.analysis().getJdVersion(), managedSubmission.getSubmissionVersion())
+                        postingId, currentJd.getJdVersion(), managedSubmission.getSubmissionVersion())
                 .orElse(null);
         if (existing == null) {
             PostingDocumentAnalysis created = documents.saveAndFlush(PostingDocumentAnalysis.request(
-                    managedSubmission, acceptedJd.analysis(), eventId, requestedAt, deadlineAt));
+                    managedSubmission, currentJd, eventId, requestedAt, deadlineAt));
             return Optional.of(attempts.saveAndFlush(PostingAnalysisAttempt.first(created)));
         }
         if (!existing.isFailed()) {
@@ -251,7 +252,7 @@ public class PostingAnalysisAttemptService {
     }
 
     /**
-     * 커밋 후 RabbitMQ 발행에서 미전달이 확정된 경우(동기 전송 예외 또는 브로커 NACK) 새 트랜잭션에서 해당 시도만
+     * 커밋 후 RabbitMQ 발행에서 미전달이 확정된 경우(동기 전송 예외, 라우팅 반환 또는 명시적 NACK) 새 트랜잭션에서 해당 시도만
      * 실패(EVENT_PUBLISH)로 전환해 무한 잠금을 방지하고 사용자 재시도를 허용한다.
      *
      * <p>publisher confirm timeout처럼 전달 여부가 불명확한 경우에는 호출하지 않는다.
@@ -319,19 +320,63 @@ public class PostingAnalysisAttemptService {
         return PublishFailureResult.MARKED_FAILED;
     }
 
+    /** 시도 테이블 도입 전 요청도 일반 완료 처리와 같은 조건으로 원 ID와 시각을 복원한다. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<Long> restoreMissingAttempt(String eventId) {
+        List<Long> ids = attempts.findInputPostingIds(eventId);
+        if (ids.size() != 1) {
+            return Optional.empty();
+        }
+        Long id = ids.getFirst();
+        var posting = postings.findByIdForUpdate(id).orElse(null);
+        if (posting == null || posting.getApplicant().isDeleted()) {
+            return Optional.empty();
+        }
+        var existing = attempts.findPostingIdByEventId(eventId);
+        if (existing.isPresent()) {
+            return existing.filter(id::equals);
+        }
+
+        int version = posting.getJdVersion();
+        var jd = jdAnalyses.findByPosting_JobPostingIdAndJdVersion(id, version).orElse(null);
+        if (jd != null && jd.isRequested() && eventId.equals(jd.getEventId())) {
+            if (attempts.existsByPostingIdAndStageAndJdVersion(id, Stage.JD, version)
+                    || acceptedEventId(id, Stage.JD).isPresent()) {
+                return Optional.empty();
+            }
+            attempts.saveAndFlush(PostingAnalysisAttempt.first(jd, null));
+        } else {
+            var document = documents.findByEventId(eventId).orElse(null);
+            if (document == null || !document.isRequested() || !matchesCurrentDocumentInput(posting, document)
+                    || attempts.existsByPostingIdAndStageAndJdVersionAndSubmissionVersion(
+                            id, Stage.DOCUMENT, version, document.getSubmissionVersion())
+                    || acceptedEventId(id, Stage.DOCUMENT).isPresent()) {
+                return Optional.empty();
+            }
+            attempts.saveAndFlush(PostingAnalysisAttempt.first(document));
+        }
+        return Optional.of(id);
+    }
+
     /**
      * 단계별 지연 기준을 초과한 진행 중(REQUESTED) 시도를 조회한다.
      *
-     * <p>조회만 수행하며 자동으로 실패 확정·잠금 해제·재발행하지 않는다.
+     * <p>누락된 이력만 복원하며 자동으로 실패 확정·잠금 해제·재발행하지 않는다.
      */
-    @Transactional(readOnly = true)
+    @Transactional
     public List<DelayedAttemptSnapshot> findDelayedAttempts(Stage stage, OffsetDateTime now) {
         Objects.requireNonNull(stage, "stage must not be null");
         Objects.requireNonNull(now, "now must not be null");
         Duration threshold = recoveryProperties.delayThreshold(stage).orElse(null);
+        OffsetDateTime cutoff = threshold == null ? null : now.minus(threshold);
+        if (stage == Stage.DOCUMENT) {
+            attempts.findMissingDocumentEvents(now, cutoff).forEach(this::restoreMissingAttempt);
+        } else if (cutoff != null) {
+            attempts.findMissingJdEvents(cutoff).forEach(this::restoreMissingAttempt);
+        }
         List<PostingAnalysisAttempt> delayed = threshold == null
                 ? attempts.findDelayedWithExplicitDeadline(stage, now)
-                : attempts.findDelayedByDeadlineOrRequestedAt(stage, now, now.minus(threshold));
+                : attempts.findDelayedByDeadlineOrRequestedAt(stage, now, cutoff);
 
         return delayed.stream()
                 .filter(attempt -> acceptedEventId(attempt.getPostingId(), stage).isEmpty())
@@ -686,7 +731,7 @@ public class PostingAnalysisAttemptService {
             return false;
         }
         ApplicantJobPosting posting = postings.findById(attempt.getPostingId()).orElse(null);
-        return posting != null && matchesCurrentInput(posting, attempt);
+        return posting != null && !posting.getApplicant().isDeleted() && matchesCurrentInput(posting, attempt);
     }
 
     private boolean matchesCurrentInput(ApplicantJobPosting posting, PostingAnalysisAttempt attempt) {

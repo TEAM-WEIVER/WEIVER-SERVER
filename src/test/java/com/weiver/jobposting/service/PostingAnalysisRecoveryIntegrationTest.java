@@ -114,6 +114,7 @@ import static org.awaitility.Awaitility.await;
                 "spring.cloud.aws.sqs.enabled=false",
                 "spring.data.redis.repositories.enabled=false",
                 "spring.rabbitmq.publisher-confirm-type=correlated",
+                "spring.rabbitmq.publisher-returns=true",
                 "weiver.rabbitmq.domain-exchange=domain.events",
                 "weiver.rabbitmq.dead-letter-exchange=domain.events.dlx",
                 "weiver.rabbitmq.spring-queue=spring.domain.events.queue",
@@ -1363,5 +1364,109 @@ class PostingAnalysisRecoveryIntegrationTest {
             f1.get(15, TimeUnit.SECONDS);
             f2.get(15, TimeUnit.SECONDS);
         }
+    }
+
+    @Test
+    void unroutableMandatoryMessageUnlocksRetry() {
+        // 격리된 브로커의 amq.direct에는 공고 분석 라우팅 키로 바인딩한 큐가 없다.
+        var unbound = new RabbitMqProperties("amq.direct", rabbitProperties.deadLetterExchange(),
+                rabbitProperties.springQueue(), rabbitProperties.springDlq(),
+                rabbitProperties.aiQueue(), rabbitProperties.aiDlq());
+        var helper = new PostingAnalysisPublishHelper(new DomainEventPublisher(rabbit, unbound), attemptService);
+        var owner = newApplicant();
+        String id = delayedJd(owner);
+        Long postingId = attempts.findByEventId(id).orElseThrow().getPostingId();
+        var posting = postings.findById(postingId).orElseThrow();
+        try {
+            helper.publishNow(EventEnvelope.request(EventType.POSTING_JD_ANALYSIS_REQUESTED,
+                    new PostingJdAnalysisRequestedData(owner.getApplicantId(), posting.getPublicId(), "회사", "직무", "본문"),
+                    id));
+            await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                    assertThat(attempts.findByEventId(id).orElseThrow().getErrorCode()).isEqualTo("BROKER_RETURNED"));
+            assertThat(evaluateLocked(postingId, OffsetDateTime.now()).decision())
+                    .isEqualTo(PostingAnalysisActionDecision.RETRY_JD);
+        } finally {
+            helper.close();
+        }
+    }
+
+    private String delayedJd(Applicant owner) {
+        var posting = newPosting(owner);
+        String id = UUID.randomUUID().toString();
+        tx.executeWithoutResult(status -> attemptService.openJdAttempt(
+                postings.findByIdForUpdate(posting.getJobPostingId()).orElseThrow(),
+                null, id, OffsetDateTime.now().minusMinutes(20)).orElseThrow());
+        return id;
+    }
+
+    @Test
+    void rejectsLookupForDifferentActiveRequest() {
+        String first = delayedJd(newApplicant());
+        String second = delayedJd(newApplicant());
+        lookupClient.stub(req -> PostingAnalysisStatusCheckCompletedData.inProgress(second, "JD"));
+        var result = reconciliationService.reconcileDelayedAttempt(first, OffsetDateTime.now());
+        assertThat(result.outcome()).isEqualTo(ReconciliationOutcome.LOOKUP_FAILED_DEFERRED);
+        assertThat(result.eventId()).isEqualTo(first);
+        lookupClient.stub(req -> PostingAnalysisStatusCheckCompletedData.inProgress(first, "DOCUMENT"));
+        assertThat(reconciliationService.reconcileDelayedAttempt(first, OffsetDateTime.now()).outcome())
+                .isEqualTo(ReconciliationOutcome.LOOKUP_FAILED_DEFERRED);
+        assertThat(attempts.findByEventId(first).orElseThrow().isRequested()).isTrue();
+        assertThat(attempts.findByEventId(second).orElseThrow().isRequested()).isTrue();
+    }
+
+    @Test
+    void withdrawalDuringLookupPreventsRecovery() {
+        Applicant owner = newApplicant();
+        String id = delayedJd(owner);
+        lookupClient.stub(req -> {
+            tx.executeWithoutResult(status -> applicants.findById(owner.getApplicantId()).orElseThrow().withdraw());
+            return PostingAnalysisStatusCheckCompletedData.inProgress(id, "JD");
+        });
+        assertThat(reconciliationService.reconcileDelayedAttempt(id, OffsetDateTime.now()).outcome())
+                .isEqualTo(ReconciliationOutcome.SKIPPED_NOT_FOUND);
+        lookupClient.stub(req -> { throw new AssertionError("탈퇴 후 대조 금지"); });
+        assertThat(reconciliationService.reconcileDelayedAttempt(id, OffsetDateTime.now()).outcome())
+                .isEqualTo(ReconciliationOutcome.SKIPPED_NOT_FOUND);
+    }
+
+    @Test
+    void currentSuccessfulVersionSupportsDocumentsWithoutReplacingFirstSuccess() {
+        var posting = newPosting(newApplicant());
+        String original = createAcceptedJd(posting, JdStatus.INSUFFICIENT);
+        var submission = createSubmission(posting, 1, null);
+        tx.executeWithoutResult(status -> {
+            var locked = postings.findByIdForUpdate(posting.getJobPostingId()).orElseThrow();
+            locked.update("회사", "새 직무", "수정 본문", null);
+            var now = OffsetDateTime.now();
+            var jd = jdAnalyses.save(new PostingJdAnalysis(locked, 2, UUID.randomUUID().toString(), now));
+            jd.succeed(JdStatus.INSUFFICIENT, null, now);
+            var attempt = attemptService.openDocumentAttempt(locked, submission, UUID.randomUUID().toString(), now);
+            assertThat(attempt.orElseThrow().getJdVersion()).isEqualTo(2);
+            assertThat(attemptService.acceptedEventId(locked.getJobPostingId(), Stage.JD)).contains(original);
+        });
+    }
+
+    @Test
+    void legacyJdCanBeRecoveredDirectlyByOriginalId() {
+        var posting = newPosting(newApplicant());
+        String id = UUID.randomUUID().toString();
+        jdAnalyses.save(new PostingJdAnalysis(posting, 1, id, OffsetDateTime.now().minusMinutes(20)));
+        assertThat(reconciliationService.failConfirmedLostAttempt(id, null, OffsetDateTime.now()).outcome())
+                .isEqualTo(ReconciliationOutcome.CONFIRMED_LOST_FAILED);
+        assertThat(jdAnalyses.findByEventId(id).orElseThrow().isFailed()).isTrue();
+    }
+
+    @Test
+    void delayedScanIncludesLegacyDocumentOnce() {
+        var posting = newPosting(newApplicant());
+        String jd = createAcceptedJd(posting, JdStatus.INSUFFICIENT);
+        var submission = createSubmission(posting, 1, null);
+        String id = UUID.randomUUID().toString();
+        documentAnalyses.save(PostingDocumentAnalysis.request(submission, jdAnalyses.findByEventId(jd).orElseThrow(),
+                id, OffsetDateTime.now().minusMinutes(20)));
+        assertThat(attemptService.findDelayedAttempts(Stage.DOCUMENT, OffsetDateTime.now()))
+                .extracting(DelayedAttemptSnapshot::eventId).containsOnlyOnce(id);
+        assertThat(reconciliationService.failConfirmedLostAttempt(id, null, OffsetDateTime.now()).outcome())
+                .isEqualTo(ReconciliationOutcome.CONFIRMED_LOST_FAILED);
     }
 }

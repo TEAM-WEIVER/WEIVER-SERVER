@@ -19,6 +19,34 @@ public interface PostingAnalysisAttemptRepository extends JpaRepository<PostingA
     @Query("select a.postingId from PostingAnalysisAttempt a where a.eventId = :eventId")
     Optional<Long> findPostingIdByEventId(@Param("eventId") String eventId);
 
+    // 잠금 대기 전에 입력 엔티티를 영속성 컨텍스트에 적재하지 않는다.
+    @Query(value = """
+            select job_posting_id from posting_jd_analyses where event_id = :eventId
+            union all
+            select job_posting_id from posting_document_analyses where event_id = :eventId
+            """, nativeQuery = true)
+    List<Long> findInputPostingIds(@Param("eventId") String eventId);
+
+    @Query("""
+            select j.eventId from PostingJdAnalysis j join j.posting p
+            where j.status = REQUESTED and j.jdVersion = p.jdVersion and p.applicant.deleted = false
+              and j.requestedAt <= :cutoff
+              and not exists (select 1 from PostingAnalysisAttempt a where a.eventId = j.eventId)
+            order by p.jobPostingId
+            """)
+    List<String> findMissingJdEvents(@Param("cutoff") OffsetDateTime cutoff);
+
+    @Query("""
+            select d.eventId from PostingDocumentAnalysis d join d.jobPosting p
+            where d.status = REQUESTED and d.jdVersion = p.jdVersion and p.applicant.deleted = false
+              and (d.deadlineAt <= :now or (d.deadlineAt is null and d.requestedAt <= :cutoff))
+              and d.submissionVersion = (select max(s.submissionVersion) from PostingDocumentSubmission s
+                                         where s.jobPosting = p)
+              and not exists (select 1 from PostingAnalysisAttempt a where a.eventId = d.eventId)
+            order by p.jobPostingId
+            """)
+    List<String> findMissingDocumentEvents(@Param("now") OffsetDateTime now, @Param("cutoff") OffsetDateTime cutoff);
+
     Optional<PostingAnalysisAttempt> findByPostingIdAndStageAndAcceptedTrue(Long postingId, Stage stage);
 
     Optional<PostingAnalysisAttempt> findFirstByPostingIdAndStageOrderByAttemptIdDesc(Long postingId, Stage stage);

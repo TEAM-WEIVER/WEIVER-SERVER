@@ -13,7 +13,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * 공고별 분석 요청 이벤트를 커밋 후에 발행하고, 브로커 미전달이 확정된 경우(동기 전송 실패·브로커 NACK)
+ * 공고별 분석 요청 이벤트를 커밋 후에 발행하고, 브로커 미전달이 확정된 경우(동기 전송 실패·라우팅 반환·명시적 NACK)
  * 해당 시도만 실패(EVENT_PUBLISH)로 보상 전환한다.
  *
  * <p>#265 분석하기 버튼 발행부에서 사용한다. 트랜잭션이 롤백되면 afterCommit이 실행되지 않아 발행 0건이다.
@@ -34,7 +34,7 @@ public class PostingAnalysisPublishHelper {
         failureExecutor.close();
     }
 
-    /** 활성 트랜잭션 커밋 후에 발행하고, 동기 실패·브로커 NACK 시 해당 시도를 실패 확정한다. */
+    /** 활성 트랜잭션 커밋 후에 발행하고, 동기 실패·라우팅 반환·명시적 NACK 시 해당 시도를 실패 확정한다. */
     public void publishAfterCommit(EventEnvelope<?> envelope) {
         if (!TransactionSynchronizationManager.isActualTransactionActive()
                 || !TransactionSynchronizationManager.isSynchronizationActive()) {

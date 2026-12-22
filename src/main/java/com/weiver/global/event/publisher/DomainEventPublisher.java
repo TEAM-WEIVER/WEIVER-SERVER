@@ -29,7 +29,7 @@ public class DomainEventPublisher {
     private final RabbitTemplate rabbitTemplate;
     private final RabbitMqProperties properties;
 
-    /** 브로커 미전달이 확정된 발행 실패 정보(동기 전송 예외 또는 브로커 NACK). confirm timeout은 미확정이므로 제외한다. */
+    /** 브로커 미전달이 확정된 발행 실패 정보(동기 전송 예외, 라우팅 반환 또는 명시적 NACK). confirm timeout은 미확정이므로 제외한다. */
     public record PublishFailure(String eventId, String errorCode, String reason) {
     }
 
@@ -38,7 +38,7 @@ public class DomainEventPublisher {
     }
 
     /**
-     * 이벤트를 발행하고, 브로커 미전달이 확정된 경우(동기 전송 예외 또는 publisher confirm NACK)에만 콜백을 알린다.
+     * 이벤트를 발행하고, 브로커 미전달이 확정된 경우(동기 전송 예외, 라우팅 반환 또는 명시적 NACK)에만 콜백을 알린다.
      * publisher confirm timeout이나 채널 예외는 브로커 도착 여부가 불명확하므로 실패 확정 콜백을 호출하지 않는다.
      */
     public void publish(EventEnvelope<?> envelope, Consumer<PublishFailure> onConfirmedFailure) {
@@ -67,6 +67,15 @@ public class DomainEventPublisher {
         }
 
         correlationData.getFuture().orTimeout(PUBLISH_CONFIRM_TIMEOUT_SECONDS, TimeUnit.SECONDS).whenComplete((confirm, ex) -> {
+            // mandatory 반환은 ACK보다 먼저 기록된다. ACK는 큐까지 전달됐음을 보장하지 않는다.
+            var returned = correlationData.getReturned();
+            if (returned != null) {
+                log.error("RabbitMQ routing failed. traceId={}, eventId={}, routingKey={}, replyCode={}",
+                        traceId, envelope.eventId(), routingKey, returned.getReplyCode());
+                notifyConfirmedFailure(onConfirmedFailure, new PublishFailure(
+                        envelope.eventId(), "BROKER_RETURNED", returned.getReplyText()));
+                return;
+            }
             if (ex != null) {
                 log.error("RabbitMQ publish confirm failed. traceId={}, eventId={}, eventType={}, routingKey={}",
                         traceId,
@@ -87,8 +96,12 @@ public class DomainEventPublisher {
                         routingKey,
                         reason
                 );
-                notifyConfirmedFailure(onConfirmedFailure, new PublishFailure(
-                        envelope.eventId(), "BROKER_NACKED", reason));
+                // Spring Rabbit은 채널 종료 시 미확인 건에 cause를 붙여 NACK을 합성한다.
+                // 브로커의 basic.nack에는 reason이 없다. 전송 여부가 불명확하면 대조 대상으로 남긴다.
+                if (confirm != null && reason == null) {
+                    notifyConfirmedFailure(onConfirmedFailure, new PublishFailure(
+                            envelope.eventId(), "BROKER_NACKED", null));
+                }
                 return;
             }
 
