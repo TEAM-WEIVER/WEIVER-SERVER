@@ -42,7 +42,6 @@ import com.weiver.jobposting.domain.ApplicantJobPosting;
 import com.weiver.jobposting.service.ApplicantJobPostingService;
 import com.weiver.jobposting.service.InterviewReadiness;
 import com.weiver.jobposting.service.InterviewReadinessService;
-import com.weiver.jobposting.type.PostingAnalysisGuidanceType;
 import lombok.RequiredArgsConstructor;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
@@ -486,21 +485,23 @@ public class InterviewFlowService {
         InterviewReadiness readiness = interviewReadinessService.evaluate(posting);
         if (!readiness.available()) {
             throw new BusinessException(
-                    ErrorCode.APPLICANT_ANALYSIS_NOT_COMPLETED, rejectionMessage(readiness.guidance()));
+                    ErrorCode.APPLICANT_ANALYSIS_NOT_COMPLETED, rejectionMessage(readiness));
         }
         return readiness;
     }
 
-    private static String rejectionMessage(PostingAnalysisGuidanceType guidance) {
-        return switch (guidance) {
+    private static String rejectionMessage(InterviewReadiness readiness) {
+        return switch (readiness.guidance()) {
             case ANALYSIS_NOT_STARTED -> "공고 분석을 시작하지 않았습니다. 분석을 완료한 뒤 면접을 진행해 주세요.";
             case ANALYSIS_IN_PROGRESS -> "공고 분석이 진행 중입니다. 분석이 끝난 뒤 면접을 진행해 주세요.";
             case JD_ANALYSIS_FAILED -> "공고 내용 분석에 실패했습니다. 분석을 다시 요청해 주세요.";
             case DOCUMENT_ANALYSIS_FAILED -> "지원 서류 분석에 실패했습니다. 분석을 다시 요청해 주세요.";
             case PORTFOLIO_NOT_ANALYZED ->
                     "포트폴리오를 분석하지 못했습니다. 포트폴리오 파일을 확인한 뒤 분석을 다시 요청해 주세요.";
-            case JOB_ROLE_UNRESOLVED ->
-                    "지원 직군과 직무를 확인하지 못했습니다. 지원 서류를 보완한 뒤 분석을 다시 요청해 주세요.";
+            // 인정된 성공에 직군·직무가 없으면 서류 편집과 재분석이 모두 막혀 있어 재요청을 안내하지 않는다.
+            case JOB_ROLE_UNRESOLVED -> readiness.retryable()
+                    ? "지원 직군과 직무를 확인하지 못했습니다. 지원 서류를 보완한 뒤 분석을 다시 요청해 주세요."
+                    : "지원 직군과 직무를 확인하지 못해 이 공고로는 면접을 진행할 수 없습니다.";
         };
     }
 

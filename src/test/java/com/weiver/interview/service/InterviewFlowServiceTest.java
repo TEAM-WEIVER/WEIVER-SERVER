@@ -48,6 +48,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullSource;
@@ -191,6 +192,31 @@ class InterviewFlowServiceTest {
         List<InterviewSession> sessions = sessionCaptor.getAllValues();
         assertThat(sessions.get(0).getInterviewSessionId()).isNotEqualTo(sessions.get(1).getInterviewSessionId());
         verify(domainEventPublisher, times(2)).publishAfterCommit(any());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            true  | 지원 직군과 직무를 확인하지 못했습니다. 지원 서류를 보완한 뒤 분석을 다시 요청해 주세요.
+            false | 지원 직군과 직무를 확인하지 못해 이 공고로는 면접을 진행할 수 없습니다.
+            """)
+    @DisplayName("직군·직무를 확인하지 못한 공고는 다시 분석할 수 있을 때만 재요청을 안내한다")
+    void startInterview_GuidesRetryOnlyWhenJobRoleIsRetryable(boolean retryable, String message) {
+        // given
+        Applicant applicant = applicant();
+        ApplicantJobPosting posting = posting(applicant);
+        given(applicantRepository.findByPublicId(APPLICANT_PUBLIC_ID)).willReturn(Optional.of(applicant));
+        givenPostingWithResume(applicant, posting);
+        given(interviewReadinessService.evaluate(posting)).willReturn(new InterviewReadiness(POSTING_PUBLIC_ID, false,
+                PostingAnalysisGuidanceType.JOB_ROLE_UNRESOLVED,
+                retryable ? PostingAnalysisProgressStatus.DOCUMENT_FAILED : PostingAnalysisProgressStatus.COMPLETED,
+                retryable, null, null, null));
+
+        // when & then
+        assertThatThrownBy(() -> interviewFlowService.startInterview(APPLICANT_PUBLIC_ID, startRequest()))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage(message)
+                .extracting("code").isEqualTo(ErrorCode.APPLICANT_ANALYSIS_NOT_COMPLETED);
+        verifyNoInteractions(interviewSessionRepository, domainEventPublisher);
     }
 
     @ParameterizedTest
@@ -1691,10 +1717,12 @@ class InterviewFlowServiceTest {
                 false, 100L, job, role);
     }
 
-    /** 흐름 서비스는 available·guidance만 봐야 하므로 진행 상태는 사유와 맞추지 않는다. */
+    /** 흐름 서비스는 available·guidance·retryable만 봐야 하므로 진행 상태는 사유와 맞추지 않는다. */
     private InterviewReadiness blocked(PostingAnalysisGuidanceType guidance) {
+        boolean retryable = guidance != PostingAnalysisGuidanceType.ANALYSIS_NOT_STARTED
+                && guidance != PostingAnalysisGuidanceType.ANALYSIS_IN_PROGRESS;
         return new InterviewReadiness(POSTING_PUBLIC_ID, false, guidance, PostingAnalysisProgressStatus.NOT_STARTED,
-                false, null, null, null);
+                retryable, null, null, null);
     }
 
     private InterviewQuestionRequestedData onlyQuestionRequest() {
