@@ -6,7 +6,6 @@ import com.weiver.jobposting.domain.ApplicantJobPosting;
 import com.weiver.jobposting.domain.PostingAnalysisAttempt;
 import com.weiver.jobposting.domain.PostingDocumentSnapshot;
 import com.weiver.jobposting.domain.PostingDocumentSubmission;
-import com.weiver.jobposting.repository.PostingAnalysisAttemptRepository;
 import com.weiver.jobposting.repository.PostingDocumentAnalysisRepository;
 import com.weiver.jobposting.repository.PostingDocumentSubmissionRepository;
 import com.weiver.jobposting.repository.PostingJdAnalysisRepository;
@@ -33,10 +32,11 @@ class PostingDocumentAnalysisRequestServiceTest {
     private final PostingDocumentSnapshotService snapshotService = mock(PostingDocumentSnapshotService.class);
     private final DomainEventPublisher publisher = mock(DomainEventPublisher.class);
     private final PostingAnalysisAttemptService attemptService = mock(PostingAnalysisAttemptService.class);
+    private final PostingAnalysisPublishHelper helper = new PostingAnalysisPublishHelper(publisher, attemptService);
     private final PostingDocumentAnalysisRequestService service = new PostingDocumentAnalysisRequestService(
             mock(PostingJdAnalysisRepository.class), mock(PostingDocumentSubmissionRepository.class),
-            mock(PostingDocumentAnalysisRepository.class), snapshotService, publisher,
-            mock(PostingAnalysisAttemptRepository.class), attemptService);
+            mock(PostingDocumentAnalysisRepository.class), snapshotService, helper,
+            attemptService);
     private final ApplicantJobPosting posting = ApplicantJobPosting.builder().jobPostingId(10L).publicId("p")
             .jdVersion(2).applicant(Applicant.builder().applicantId(1L).build()).build();
     private final PostingDocumentSubmission submission = mock(PostingDocumentSubmission.class);
@@ -46,12 +46,15 @@ class PostingDocumentAnalysisRequestServiceTest {
         given(submission.getSubmissionVersion()).willReturn(3);
         given(snapshotService.fromDocument(any())).willReturn(
                 new PostingDocumentSnapshot(List.of(), List.of(), List.of(), List.of(), List.of(), null));
+        TransactionSynchronizationManager.setActualTransactionActive(true);
         TransactionSynchronizationManager.initSynchronization();
     }
 
     @AfterEach
     void tearDown() {
         TransactionSynchronizationManager.clearSynchronization();
+        TransactionSynchronizationManager.setActualTransactionActive(false);
+        helper.close();
     }
 
     @Test
@@ -101,6 +104,8 @@ class PostingDocumentAnalysisRequestServiceTest {
         assertThat(service.retry(posting, submission)).contains(matching);
         assertThat(TransactionSynchronizationManager.getSynchronizations()).hasSize(1);
         then(publisher).shouldHaveNoInteractions();
+        TransactionSynchronizationManager.getSynchronizations().getFirst().afterCommit();
+        then(publisher).should().publish(any(), any());
     }
 
     private void stubRetry(Optional<PostingAnalysisAttempt> result) {

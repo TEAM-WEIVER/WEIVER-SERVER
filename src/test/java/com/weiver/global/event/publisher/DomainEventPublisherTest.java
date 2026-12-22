@@ -23,13 +23,18 @@ import org.springframework.amqp.core.MessageProperties;
 import org.springframework.amqp.rabbit.connection.CorrelationData;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeoutException;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.then;
+import static org.mockito.BDDMockito.willThrow;
 
 @ExtendWith(MockitoExtension.class)
 class DomainEventPublisherTest {
@@ -157,6 +162,65 @@ class DomainEventPublisherTest {
         // then
         assertThat(singleLog("RabbitMQ publish confirm failed").getFormattedMessage())
                 .contains("traceId=http-123");
+    }
+
+    @Test
+    @DisplayName("동기 전송 예외가 나면 BROKER_SEND_FAILED 콜백을 알리고 예외를 다시 던진다")
+    void publish_SyncSendFailure_NotifiesConfirmedFailureAndRethrows() {
+        // given
+        willThrow(new IllegalStateException("broker down")).given(rabbitTemplate)
+                .convertAndSend(any(String.class), any(String.class), any(Object.class),
+                        any(MessagePostProcessor.class), any(CorrelationData.class));
+        List<DomainEventPublisher.PublishFailure> failures = new ArrayList<>();
+
+        // when / then
+        assertThatThrownBy(() -> publisher.publish(requestEnvelope(), failures::add))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(failures).containsExactly(
+                new DomainEventPublisher.PublishFailure("event-1", "BROKER_SEND_FAILED", "IllegalStateException"));
+    }
+
+    @Test
+    @DisplayName("브로커가 NACK하면 BROKER_NACKED 콜백을 호출한다")
+    void publish_Nack_NotifiesConfirmedFailure() throws Exception {
+        // given
+        List<DomainEventPublisher.PublishFailure> failures = new ArrayList<>();
+        publisher.publish(requestEnvelope(), failures::add);
+
+        // when
+        completeOnOtherThread(capturedFuture(), new CorrelationData.Confirm(false, "no-route"), null);
+
+        // then
+        assertThat(failures).containsExactly(
+                new DomainEventPublisher.PublishFailure("event-1", "BROKER_NACKED", "no-route"));
+    }
+
+    @Test
+    @DisplayName("publisher confirm 타임아웃이나 채널 예외는 전달 여부가 불명확하므로 실패 확정 콜백을 호출하지 않는다")
+    void publish_ConfirmTimeoutOrException_DoesNotNotifyConfirmedFailure() throws Exception {
+        // given
+        List<DomainEventPublisher.PublishFailure> failures = new ArrayList<>();
+        publisher.publish(requestEnvelope(), failures::add);
+
+        // when
+        completeOnOtherThread(capturedFuture(), null, new TimeoutException("confirm timed out"));
+
+        // then
+        assertThat(failures).isEmpty();
+    }
+
+    @Test
+    @DisplayName("브로커가 ACK하면 실패 확정 콜백을 호출하지 않는다")
+    void publish_Ack_DoesNotNotifyConfirmedFailure() throws Exception {
+        // given
+        List<DomainEventPublisher.PublishFailure> failures = new ArrayList<>();
+        publisher.publish(requestEnvelope(), failures::add);
+
+        // when
+        completeOnOtherThread(capturedFuture(), new CorrelationData.Confirm(true, null), null);
+
+        // then
+        assertThat(failures).isEmpty();
     }
 
     private EventEnvelope<Map<String, Object>> requestEnvelope() {

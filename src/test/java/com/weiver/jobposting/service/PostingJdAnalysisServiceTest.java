@@ -6,7 +6,6 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.weiver.global.event.dto.EventEnvelope;
 import com.weiver.global.event.dto.EventType;
 import com.weiver.global.event.exception.NonRetryableEventException;
-import com.weiver.global.event.publisher.DomainEventPublisher;
 import com.weiver.jobposting.domain.ApplicantJobPosting;
 import com.weiver.jobposting.domain.PostingAnalysisAttempt;
 import com.weiver.jobposting.domain.PostingDocumentSubmission;
@@ -45,7 +44,7 @@ class PostingJdAnalysisServiceTest {
     private final PostingDocumentAnalysisRequestService documentRequests = mock(PostingDocumentAnalysisRequestService.class);
     private final PostingAnalysisAttemptRepository attempts = mock(PostingAnalysisAttemptRepository.class);
     private final PostingJdAnalysisService service = new PostingJdAnalysisService(
-            postings, analyses, mock(DomainEventPublisher.class), owner, documentRequests, attempts,
+            postings, analyses, mock(PostingAnalysisPublishHelper.class), owner, documentRequests, attempts,
             mock(PostingAnalysisAttemptService.class));
     private final PostingJdAnalysisCompletedHandler handler = new PostingJdAnalysisCompletedHandler(mapper, service);
     private final ApplicantJobPosting posting = ApplicantJobPosting.builder()
@@ -202,7 +201,7 @@ class PostingJdAnalysisServiceTest {
     @DisplayName("JD 재시도 대상이 없거나 다시 연 시도의 제출본이 확정 제출본과 다르면 빈 값이고 커밋 후 발행을 등록하지 않는다")
     void retryWithoutMatchingAttemptRegistersNoPublication(int attemptSubmissionVersion) {
         // given
-        DomainEventPublisher publisher = mock(DomainEventPublisher.class);
+        PostingAnalysisPublishHelper publisher = mock(PostingAnalysisPublishHelper.class);
         PostingAnalysisAttemptService attemptService = mock(PostingAnalysisAttemptService.class);
         var retrying = new PostingJdAnalysisService(postings, analyses, publisher, owner, documentRequests, attempts,
                 attemptService);

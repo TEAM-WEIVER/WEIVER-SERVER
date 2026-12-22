@@ -8,6 +8,7 @@ import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
 import java.time.OffsetDateTime;
+import java.util.Objects;
 
 @Entity
 @Getter
@@ -66,18 +67,46 @@ public class PostingJdAnalysis {
         this.status = Status.REQUESTED;
     }
 
+    public boolean isRequested() {
+        return status == Status.REQUESTED;
+    }
+
+    public boolean isSucceeded() {
+        return status == Status.SUCCEEDED;
+    }
+
+    public boolean isFailed() {
+        return status == Status.FAILED;
+    }
+
     public void succeed(JdStatus jdStatus, PostingJdResult result) {
+        succeed(jdStatus, result, OffsetDateTime.now());
+    }
+
+    public void succeed(JdStatus jdStatus, PostingJdResult result, OffsetDateTime finishedAt) {
+        requireRequested();
         this.status = Status.SUCCEEDED;
         this.jdStatus = jdStatus;
         this.result = result;
-        this.finishedAt = OffsetDateTime.now();
+        this.finishedAt = Objects.requireNonNull(finishedAt, "finishedAt must not be null");
     }
 
     public void fail(String stage, String code) {
+        fail(stage, code, OffsetDateTime.now());
+    }
+
+    public void fail(String stage, String code, OffsetDateTime finishedAt) {
+        requireRequested();
         this.status = Status.FAILED;
         this.errorStage = stage;
         this.errorCode = code;
-        this.finishedAt = OffsetDateTime.now();
+        this.finishedAt = Objects.requireNonNull(finishedAt, "finishedAt must not be null");
+    }
+
+    private void requireRequested() {
+        if (!isRequested()) {
+            throw new IllegalStateException("JD 분석이 REQUESTED 상태가 아닙니다: " + status);
+        }
     }
 
     void reopenAfterFailure() {

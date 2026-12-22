@@ -2,7 +2,6 @@ package com.weiver.jobposting.service;
 
 import com.weiver.global.event.dto.EventEnvelope;
 import com.weiver.global.event.dto.EventType;
-import com.weiver.global.event.publisher.DomainEventPublisher;
 import com.weiver.global.event.util.EventIds;
 import com.weiver.jobposting.domain.ApplicantJobPosting;
 import com.weiver.jobposting.domain.PostingAnalysisAttempt;
@@ -10,17 +9,13 @@ import com.weiver.jobposting.domain.PostingDocumentAnalysis;
 import com.weiver.jobposting.domain.PostingDocumentSubmission;
 import com.weiver.jobposting.domain.PostingJdAnalysis;
 import com.weiver.jobposting.event.dto.PostingDocumentAnalysisRequestedData;
-import com.weiver.jobposting.repository.PostingAnalysisAttemptRepository;
 import com.weiver.jobposting.repository.PostingDocumentAnalysisRepository;
 import com.weiver.jobposting.repository.PostingDocumentSubmissionRepository;
 import com.weiver.jobposting.repository.PostingJdAnalysisRepository;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.Objects;
 import java.util.Optional;
@@ -31,7 +26,6 @@ import java.util.Optional;
  * <p>JD 완료 처리와 '분석하기'(#265)가 공고 행을 잠근 트랜잭션 안에서 부른다. 두 경로가 같은 잠금을 차례로 잡으므로
  * 같은 공고·JD 버전·제출 버전 조합의 요청 행은 하나만 생기고 요청도 한 번만 발행한다.
  */
-@Slf4j
 @Service
 @RequiredArgsConstructor
 public class PostingDocumentAnalysisRequestService {
@@ -40,8 +34,7 @@ public class PostingDocumentAnalysisRequestService {
     private final PostingDocumentSubmissionRepository submissions;
     private final PostingDocumentAnalysisRepository analyses;
     private final PostingDocumentSnapshotService snapshotService;
-    private final DomainEventPublisher publisher;
-    private final PostingAnalysisAttemptRepository attempts;
+    private final PostingAnalysisPublishHelper publisher;
     private final PostingAnalysisAttemptService attemptService;
 
     /**
@@ -76,10 +69,12 @@ public class PostingDocumentAnalysisRequestService {
         }
 
         var envelope = envelopeOf(lockedPosting, submission);
-        PostingDocumentAnalysis analysis = analyses.saveAndFlush(
-                PostingDocumentAnalysis.request(submission, jd.get(), envelope.eventId(), envelope.occurredAt()));
-        attempts.save(PostingAnalysisAttempt.first(analysis));
-        publishAfterCommit(envelope);
+        if (attemptService.openDocumentAttempt(lockedPosting, submission, envelope.eventId(), envelope.occurredAt())
+                .isEmpty()) {
+            return Optional.empty();
+        }
+        var analysis = analyses.findByEventId(envelope.eventId()).orElseThrow();
+        publisher.publishAfterCommit(envelope);
         return Optional.of(analysis);
     }
 
@@ -98,7 +93,7 @@ public class PostingDocumentAnalysisRequestService {
                 || attempt.get().getJdVersion() != lockedPosting.getJdVersion()) {
             return Optional.empty();
         }
-        publishAfterCommit(envelope);
+        publisher.publishAfterCommit(envelope);
         return attempt;
     }
 
@@ -111,18 +106,4 @@ public class PostingDocumentAnalysisRequestService {
         return EventEnvelope.request(EventType.POSTING_DOCUMENT_ANALYSIS_REQUESTED, data, EventIds.newEventId());
     }
 
-    /** #248의 JD 요청과 같이, 요청 행이 이미 커밋된 뒤의 전송 오류는 기록만 하고 호출 경로를 실패로 바꾸지 않는다. */
-    private void publishAfterCommit(EventEnvelope<PostingDocumentAnalysisRequestedData> envelope) {
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override
-            public void afterCommit() {
-                try {
-                    publisher.publish(envelope);
-                } catch (RuntimeException ex) {
-                    log.error("공고 서류 분석 요청 발행 실패. eventId={}, exception={}",
-                            envelope.eventId(), ex.getClass().getName());
-                }
-            }
-        });
-    }
 }

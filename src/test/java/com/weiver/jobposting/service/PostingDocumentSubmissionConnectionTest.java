@@ -75,7 +75,7 @@ class PostingDocumentSubmissionConnectionTest {
     @EnableAutoConfiguration
     @EntityScan("com.weiver")
     @EnableJpaRepositories("com.weiver")
-    @Import({ApplicantJobPostingService.class, PostingEditLockService.class, PostingAnalysisAttemptService.class, ApplicantProvider.class, ResumeService.class,
+    @Import({PostingAnalysisPublishHelper.class, ApplicantJobPostingService.class, PostingEditLockService.class, PostingAnalysisAttemptService.class, ApplicantProvider.class, ResumeService.class,
             ApplicantJobPostingEssayService.class, ApplicationPortfolioService.class,
             PostingDocumentSnapshotService.class, PostingDocumentSubmissionService.class,
             PostingDocumentAnalysisRequestService.class, PostingJdAnalysisService.class, PostingAnalysisRequestService.class,
@@ -112,6 +112,36 @@ class PostingDocumentSubmissionConnectionTest {
     private DomainEventPublisher publisher;
 
     @Test
+    @DisplayName("커넥션 하나에서도 JD 미전달 확정 후 잠금이 해제되고 같은 공고로 재시도한다")
+    void retriesAfterConfirmedFailure() {
+        String owner = applicants.save(Applicant.builder().email(UUID.randomUUID() + "@example.test").build())
+                .getPublicId();
+        String posting = postings.create(owner,
+                new ApplicantJobPostingRequestDTO("회사", "백엔드", "공고 내용", null)).postingPublicId();
+        resumes.createApplicationResume(owner, posting, new ResumeCreateRequestDTO(ResumeSource.EMPTY));
+        essays.saveFinal(owner, posting, new ApplicantJobPostingEssayRequestDTO(
+                List.of(new ApplicantJobPostingEssayRequestDTO.Item("지원 동기", "답변"))));
+        org.mockito.Mockito.doAnswer(call -> {
+            com.weiver.global.event.dto.EventEnvelope<?> event = call.getArgument(0);
+            java.util.function.Consumer<DomainEventPublisher.PublishFailure> callback = call.getArgument(1);
+            try {
+                callback.accept(new DomainEventPublisher.PublishFailure(event.eventId(), "BROKER_SEND_FAILED", "test"));
+            } catch (RuntimeException ex) {
+                throw new AssertionError(ex);
+            }
+            throw new IllegalStateException("broker down");
+        }).doNothing().when(publisher).publish(any(), any());
+        analysisRequests.request(owner, posting);
+        org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(5)).untilAsserted(() ->
+                assertThat(jdbc.queryForObject("""
+                        select status from posting_jd_analyses a join applicant_job_postings p
+                        on p.job_posting_id = a.job_posting_id where p.public_id = ?
+                        """, String.class, posting)).isEqualTo("FAILED"));
+        assertThat(analysisRequests.request(owner, posting).requestedStage()).isEqualTo(PostingAnalysisAttempt.Stage.JD);
+        verify(publisher, times(2)).publish(any(), any());
+    }
+
+    @Test
     @DisplayName("커넥션 풀이 1개여도 제출과 '분석하기'의 서류 분석 요청은 커넥션을 더 빌리지 않는다")
     void submitsWithinOneConnection() {
         assertThat(((HikariDataSource) dataSource).getMaximumPoolSize()).isEqualTo(1);
@@ -145,19 +175,19 @@ class PostingDocumentSubmissionConnectionTest {
         assertThat(response.submissionVersion()).isEqualTo(1);
         // #265: 제출은 분석을 요청하지 않는다.
         assertThat(response.analysisStatus()).isEqualTo(PostingDocumentSubmitStatus.NOT_REQUESTED);
-        verify(publisher, never()).publish(any());
+        verify(publisher, never()).publish(any(), any());
 
         assertThat(analysisRequests.request(owner, posting).requestedStage())
                 .isEqualTo(PostingAnalysisAttempt.Stage.DOCUMENT);
-        verify(publisher).publish(any());
+        verify(publisher).publish(any(), any());
     }
 
     @Test
-    @DisplayName("커밋 뒤 발행이 실패해도 '분석하기'는 성공하고 요청 행은 REQUESTED로 남는다(재발행은 하지 않는다)")
+    @DisplayName("커밋 뒤 발행 결과가 불명확하면 '분석하기'는 성공하고 요청 행은 REQUESTED로 남는다(재발행은 하지 않는다)")
     void keepsRequestWhenPublishFails() {
         when(s3.resolveObjectLocation(anyString())).thenAnswer(invocation ->
                 Optional.of(new S3ObjectLocation("test-private", invocation.getArgument(0))));
-        willThrow(new IllegalStateException("broker down")).given(publisher).publish(any());
+        willThrow(new IllegalStateException("broker down")).given(publisher).publish(any(), any());
         String owner = applicants.save(Applicant.builder().email(UUID.randomUUID() + "@example.test").build())
                 .getPublicId();
         String posting = postings.create(owner,
@@ -179,7 +209,7 @@ class PostingDocumentSubmissionConnectionTest {
                 """, UUID.randomUUID().toString(), posting);
 
         assertThat(submissions.submit(owner, posting).analysisStatus()).isEqualTo(PostingDocumentSubmitStatus.NOT_REQUESTED);
-        verify(publisher, never()).publish(any());
+        verify(publisher, never()).publish(any(), any());
         assertThat(analysisRequests.request(owner, posting).requestedStage())
                 .isEqualTo(PostingAnalysisAttempt.Stage.DOCUMENT);
         // 요청 행이 REQUESTED로 남아 진행 중이므로 다시 눌러도 재발행하지 않고 거절한다.
@@ -187,7 +217,7 @@ class PostingDocumentSubmissionConnectionTest {
                 .isInstanceOf(BusinessException.class)
                 .extracting(ex -> ((BusinessException) ex).getCode()).isEqualTo(ErrorCode.POSTING_ANALYSIS_IN_PROGRESS);
 
-        verify(publisher, times(1)).publish(any());
+        verify(publisher, times(1)).publish(any(), any());
         assertThat(jdbc.queryForObject("""
                 select status from posting_document_analyses a
                 join applicant_job_postings p on p.job_posting_id = a.job_posting_id where p.public_id = ?

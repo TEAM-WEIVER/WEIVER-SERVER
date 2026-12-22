@@ -9,6 +9,8 @@ import java.util.Optional;
 
 public interface PostingJdAnalysisRepository extends JpaRepository<PostingJdAnalysis, Long> {
 
+    Optional<PostingJdAnalysis> findByEventId(String eventId);
+
     Optional<PostingJdAnalysis> findByPosting_JobPostingIdAndJdVersion(Long postingId, int jdVersion);
 
     /** 공고 수정 이후 과거 버전을 넘겨도 성공 결과를 반환하지 않는다. */

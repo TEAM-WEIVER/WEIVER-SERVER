@@ -2,8 +2,9 @@ package com.weiver.jobposting.service;
 
 import com.weiver.global.event.dto.EventEnvelope;
 import com.weiver.global.event.dto.EventType;
-import com.weiver.global.event.publisher.DomainEventPublisher;
 import com.weiver.global.event.util.EventIds;
+import com.weiver.global.exception.BusinessException;
+import com.weiver.global.exception.ErrorCode;
 import com.weiver.jobposting.domain.ApplicantJobPosting;
 import com.weiver.jobposting.domain.PostingAnalysisAttempt;
 import com.weiver.jobposting.domain.PostingDocumentSubmission;
@@ -16,24 +17,21 @@ import com.weiver.jobposting.repository.ApplicantJobPostingRepository;
 import com.weiver.jobposting.repository.PostingAnalysisAttemptRepository;
 import com.weiver.jobposting.repository.PostingJdAnalysisRepository;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.time.OffsetDateTime;
 import java.util.Objects;
 import java.util.Optional;
 
-@Slf4j
 @Service
 @RequiredArgsConstructor
 public class PostingJdAnalysisService {
 
     private final ApplicantJobPostingRepository postings;
     private final PostingJdAnalysisRepository analyses;
-    private final DomainEventPublisher publisher;
+    private final PostingAnalysisPublishHelper publisher;
     private final ApplicantJobPostingService postingService;
     private final PostingDocumentAnalysisRequestService documentAnalysisRequests;
     private final PostingAnalysisAttemptRepository attempts;
@@ -55,10 +53,10 @@ public class PostingJdAnalysisService {
     @Transactional(propagation = Propagation.MANDATORY)
     public PostingJdAnalysis requestFor(ApplicantJobPosting lockedPosting, PostingDocumentSubmission submission) {
         var envelope = envelopeOf(lockedPosting);
-        var analysis = analyses.save(new PostingJdAnalysis(lockedPosting, lockedPosting.getJdVersion(),
-                envelope.eventId(), envelope.occurredAt()));
-        attempts.save(PostingAnalysisAttempt.first(analysis, submission));
-        publishAfterCommit(envelope);
+        var analysis = attemptService.openJdAttempt(lockedPosting, submission, envelope.eventId(), envelope.occurredAt())
+                .orElseThrow(() -> new BusinessException(ErrorCode.POSTING_ANALYSIS_NOT_AVAILABLE))
+                .getJdAnalysis();
+        publisher.publishAfterCommit(envelope);
         return analysis;
     }
 
@@ -77,7 +75,7 @@ public class PostingJdAnalysisService {
                 || !Objects.equals(attempt.get().getSubmissionVersion(), submission.getSubmissionVersion())) {
             return Optional.empty();
         }
-        publishAfterCommit(envelope);
+        publisher.publishAfterCommit(envelope);
         return attempt;
     }
 
@@ -86,60 +84,67 @@ public class PostingJdAnalysisService {
                 PostingJdAnalysisRequestedData.from(PostingJdInput.from(posting)), EventIds.newEventId());
     }
 
-    /** 요청이 이미 커밋됐으므로 전송 오류가 호출 경로를 실패로 바꾸지 않게 한다(#248과 같음). */
-    private void publishAfterCommit(EventEnvelope<PostingJdAnalysisRequestedData> envelope) {
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override
-            public void afterCommit() {
-                try {
-                    publisher.publish(envelope);
-                } catch (RuntimeException ex) {
-                    log.error("공고 JD 요청 발행 실패. eventId={}, exception={}",
-                            envelope.eventId(), ex.getClass().getName());
-                }
-            }
-        });
-    }
-
     @Transactional
     public void complete(String correlationId, PostingJdAnalysisCompletedData data) {
         // 먼저 공고를 잠가 수정과 완료 처리가 같은 버전을 기준으로 동작하게 한다.
         ApplicantJobPosting posting = postings.findForAnalysisUpdate(data.postingPublicId(), data.applicantId())
                 .orElse(null);
-        if (posting == null || (data.jdVersion() != null && data.jdVersion() != posting.getJdVersion())) {
+        if (posting == null) {
             return;
+        }
+        applyLocked(posting, correlationId, data, OffsetDateTime.now());
+    }
+
+    /** 공고 행 잠금 안에서 JD 완료 결과(실제 회신 또는 대조 재사용 결과)를 반영한다. 반영되면 true다. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean applyLocked(ApplicantJobPosting posting, String correlationId,
+                               PostingJdAnalysisCompletedData data, OffsetDateTime finishedAt) {
+        if (posting == null || (data.jdVersion() != null && data.jdVersion() != posting.getJdVersion())) {
+            return false;
         }
         PostingJdAnalysis analysis = analyses.findByPosting_JobPostingIdAndJdVersion(
                 posting.getJobPostingId(), posting.getJdVersion()).orElse(null);
-        if (analysis == null || analysis.getStatus() != PostingJdAnalysis.Status.REQUESTED) {
-            return;
+        if (analysis == null || !analysis.isRequested()) {
+            return false;
         }
         var attempt = attempts.findByEventId(correlationId).orElse(null);
         if (attempt == null) {
-            if (!analysis.getEventId().equals(correlationId)) {
-                return;
+            if (!analysis.getEventId().equals(correlationId)
+                    || attempts.existsByPostingIdAndStageAndJdVersion(
+                            posting.getJobPostingId(), PostingAnalysisAttempt.Stage.JD, analysis.getJdVersion())) {
+                return false;
             }
             attempt = PostingAnalysisAttempt.first(analysis, null);
             attempts.save(attempt);
-        } else if (attempt.getStage() != PostingAnalysisAttempt.Stage.JD
-                || attempt.getStatus() != PostingAnalysisAttempt.Status.REQUESTED
-                || !attempt.getPostingId().equals(posting.getJobPostingId())
-                || attempt.getJdVersion() != analysis.getJdVersion()) {
-            return;
+        } else {
+            if (attempt.getStage() != PostingAnalysisAttempt.Stage.JD
+                    || !attempt.isRequested()
+                    || !attempt.getPostingId().equals(posting.getJobPostingId())
+                    || attempt.getJdVersion() != analysis.getJdVersion()) {
+                return false;
+            }
+            var latest = attempts.findFirstByPostingIdAndStageOrderByAttemptIdDesc(
+                    posting.getJobPostingId(), PostingAnalysisAttempt.Stage.JD).orElse(null);
+            if (latest != null && !latest.getEventId().equals(attempt.getEventId())) {
+                return false;
+            }
         }
         if (data.outcome() == PostingJdAnalysisCompletedData.Outcome.FAILED) {
-            analysis.fail(data.error().stage(), data.error().code());
+            analysis.fail(data.error().stage(), data.error().code(), finishedAt);
             attempt.finishJd(false);
-            return;
+            return true;
         }
         boolean first = !analyses.existsByPosting_JobPostingIdAndStatus(
-                posting.getJobPostingId(), PostingJdAnalysis.Status.SUCCEEDED);
-        analysis.succeed(data.jdStatus(), data.result());
+                posting.getJobPostingId(), PostingJdAnalysis.Status.SUCCEEDED)
+                && attempts.findByPostingIdAndStageAndAcceptedTrue(
+                        posting.getJobPostingId(), PostingAnalysisAttempt.Stage.JD).isEmpty();
+        analysis.succeed(data.jdStatus(), data.result(), finishedAt);
         attempt.finishJd(first);
         // '분석하기'에서 제출본을 확정한 시도만 같은 공고 잠금 안에서 서류 분석을 잇는다(INSUFFICIENT 포함).
         // 제출본이 없는 시도(버튼 도입 전 자동 요청)는 사용자가 다시 '분석하기'를 눌러야 서류를 요청한다.
         if (attempt.getSubmissionVersion() != null) {
             documentAnalysisRequests.requestIfReady(posting, attempt.getSubmissionVersion());
         }
+        return true;
     }
 }

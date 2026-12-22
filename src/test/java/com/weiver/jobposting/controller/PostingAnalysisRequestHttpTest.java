@@ -52,6 +52,7 @@ import com.weiver.jobposting.service.PostingDocumentAnalysisResultService;
 import com.weiver.jobposting.service.PostingDocumentSnapshotService;
 import com.weiver.jobposting.service.PostingDocumentSubmissionService;
 import com.weiver.jobposting.service.PostingEditLockService;
+import com.weiver.jobposting.service.PostingAnalysisPublishHelper;
 import com.weiver.jobposting.service.PostingJdAnalysisService;
 import com.weiver.portfolio.controller.ApplicationPortfolioController;
 import com.weiver.portfolio.service.ApplicationPortfolioService;
@@ -158,7 +159,7 @@ class PostingAnalysisRequestHttpTest {
     @EntityScan("com.weiver")
     @EnableJpaRepositories("com.weiver")
     @EnableConfigurationProperties(RabbitMqProperties.class)
-    @Import({ApplicantJobPostingController.class, ApplicantJobPostingService.class, ApplicantProvider.class,
+    @Import({PostingAnalysisPublishHelper.class, ApplicantJobPostingController.class, ApplicantJobPostingService.class, ApplicantProvider.class,
             PostingEditLockService.class, PostingAnalysisAttemptService.class,
             PostingAnalysisRequestController.class, PostingAnalysisRequestService.class,
             PostingDocumentSubmissionController.class, PostingDocumentSubmissionService.class,

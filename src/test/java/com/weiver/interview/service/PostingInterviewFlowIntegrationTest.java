@@ -97,6 +97,7 @@ import com.weiver.jobposting.service.PostingEditLockService;
 import com.weiver.jobposting.service.ApplicantJobPostingService;
 import com.weiver.jobposting.service.PostingDocumentAnalysisRequestService;
 import com.weiver.jobposting.service.PostingDocumentSnapshotService;
+import com.weiver.jobposting.service.PostingAnalysisPublishHelper;
 import com.weiver.jobposting.service.PostingJdAnalysisService;
 import com.weiver.jobposting.service.PostingAnalysisRequestService;
 import com.weiver.jobposting.service.PostingDocumentSubmissionService;
@@ -220,7 +221,7 @@ class PostingInterviewFlowIntegrationTest {
     @EntityScan("com.weiver")
     @EnableJpaRepositories("com.weiver")
     @EnableConfigurationProperties({RabbitMqProperties.class, SpeechProperties.class})
-    @Import({JpaAuditingConfig.class, QueryDslConfig.class, RedisConfig.class,
+    @Import({PostingAnalysisPublishHelper.class, JpaAuditingConfig.class, QueryDslConfig.class, RedisConfig.class,
             SecurityConfig.class, CorsConfig.class, WebSocketConfig.class, WebSocketAuthChannelInterceptor.class,
             JwtAuthenticationFilter.class, JwtTokenProvider.class, BearerTokenResolver.class,
             BlacklistTokenRepository.class, RefreshTokenRepository.class, TokenVersionRepository.class,

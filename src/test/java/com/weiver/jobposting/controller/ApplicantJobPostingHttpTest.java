@@ -33,6 +33,7 @@ import com.weiver.jobposting.service.ApplicantJobPostingService;
 import com.weiver.jobposting.service.InterviewReadinessService;
 import com.weiver.jobposting.service.PostingDocumentAnalysisRequestService;
 import com.weiver.jobposting.service.PostingDocumentSubmissionService;
+import com.weiver.jobposting.service.PostingAnalysisPublishHelper;
 import com.weiver.jobposting.service.PostingJdAnalysisService;
 import com.weiver.jobposting.service.PostingAnalysisAttemptService;
 import com.weiver.jobposting.service.PostingAnalysisRequestService;
@@ -109,7 +110,7 @@ class ApplicantJobPostingHttpTest {
     @ComponentScan(basePackages = "com.weiver.auth.controller", useDefaultFilters = false,
             includeFilters = @ComponentScan.Filter(type = FilterType.REGEX,
                     pattern = "com[.]weiver[.]auth[.]controller[.]CompanyAuthController"))
-    @Import({ApplicantJobPostingService.class, PostingJdAnalysisService.class, ApplicantProvider.class, CommittedInputs.class,
+    @Import({PostingAnalysisPublishHelper.class, ApplicantJobPostingService.class, PostingJdAnalysisService.class, ApplicantProvider.class, CommittedInputs.class,
             PostingEditLockService.class, PostingAnalysisAttemptService.class,
             GlobalExceptionHandler.class, CookieProvider.class,
             JpaAuditingConfig.class, QueryDslConfig.class, SecurityConfig.class, CorsConfig.class,
@@ -181,13 +182,13 @@ class ApplicantJobPostingHttpTest {
     void createDoesNotRequestJdAnalysis() {
         Applicant owner = applicants.save(Applicant.builder().email("jd-send@example.test").build());
         HttpHeaders headers = authHeaders(owner.getPublicId(), UserRole.APPLICANT);
-        doThrow(new AmqpException("전송 실패")).when(publisher).publish(any());
+        doThrow(new AmqpException("전송 실패")).when(publisher).publish(any(), any());
 
         String id = createdId(post(headers, """
                 {"companyName":"회사","positionName":"개발","description":"공고"}
                 """));
 
-        verify(publisher, never()).publish(any());
+        verify(publisher, never()).publish(any(), any());
         assertThat(inputs.forPosting(id)).isEmpty();
         assertThat(get(headers, POSTINGS + "/" + id + "/jd-analysis").getBody()
                 .at("/data/status").asText()).isEqualTo("NOT_REQUESTED");
@@ -344,7 +345,7 @@ class ApplicantJobPostingHttpTest {
                 .extracting(DetailAnalysisReport::getReportId).containsExactly(report.getReportId());
         // #265: 등록·수정은 분석 입력을 전달하지 않는다.
         assertThat(inputs.forPosting(id)).isEmpty();
-        verify(publisher, never()).publish(any());
+        verify(publisher, never()).publish(any(), any());
     }
 
     @Test
