@@ -56,6 +56,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -161,10 +162,12 @@ public class InterviewFlowService {
     /**
      * 답변 녹음을 외부 STT로 보내기 전에, 이 질문에 지금 답변할 수 있는지 먼저 검증한다(읽기 전용).
      * 불필요한 외부 호출을 막기 위한 사전 검증이며, 실제 반영 시 {@link #submitAnswer}가 다시 검증한다.
+     * 다음 질문을 요청할 수 없는 세션(공고가 없는 과거 세션, 공고에 인정된 분석 성공이 없는 세션)도 여기서 거절한다.
      *
      * @throws BusinessException 타인 세션({@link ErrorCode#FORBIDDEN}), 종료된 세션({@link ErrorCode#INTERVIEW_ALREADY_COMPLETED}),
      *                           질문 대기 상태가 아님({@link ErrorCode#INTERVIEW_QUESTION_NOT_READY}),
-     *                           대상 질문이 없거나 이미 답변함({@link ErrorCode#BAD_REQUEST})
+     *                           대상 질문이 없거나 이미 답변함({@link ErrorCode#BAD_REQUEST}),
+     *                           공고가 없거나 인정된 분석 성공이 없음({@link ErrorCode#APPLICANT_ANALYSIS_NOT_COMPLETED})
      */
     @Transactional(readOnly = true)
     public void validateAnswerTarget(
@@ -193,6 +196,7 @@ public class InterviewFlowService {
         if (target.answer() != null) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "이미 답변한 질문입니다.");
         }
+        requireReadyAnalysis(session.getJobPosting());
     }
 
     /**
@@ -311,10 +315,14 @@ public class InterviewFlowService {
      *       {@code culture_axis}(x/y 좌표), 서버가 파생한 {@code culture_axis_scores}(4축 원점수 평균)</li>
      *   <li>{@code TechnicalSkillReport} 스킬 태그 · {@code CultureReport} 컬처핏 스타일</li>
      * </ul>
+     *
+     * <p>지원자 단위 리포트는 여러 세션의 회신과 공통 분석 완료가 함께 쓰므로 지원자 행을 잠가 직렬화한다.
      */
     public void handleReportCompleted(InterviewReportCompletedData data) {
         validateReportCompleted(data);
 
+        // 세션과 리포트를 읽기 전에 잠가야 앞선 회신이 커밋한 상태로 판정한다. 지원자가 없어도 세션 오류를 먼저 알린다.
+        Optional<Applicant> lockedApplicant = applicantRepository.findWithLockByApplicantId(data.applicantId());
         InterviewSession session = getSession(data.interviewSessionId());
         validateEventApplicant(session, data.applicantId());
 
@@ -326,7 +334,7 @@ public class InterviewFlowService {
         // 재수신(REPORT_COMPLETED)은 지연 지표에 다시 넣지 않는다.
         boolean wasReportRequested = session.getSessionStatus() == InterviewSessionStatus.REPORT_REQUESTED;
 
-        Applicant applicant = applicantRepository.findById(data.applicantId())
+        Applicant applicant = lockedApplicant
                 .orElseThrow(() -> new BusinessException(ErrorCode.APPLICANT_NOT_FOUND));
 
         upsertDetailAnalysisReport(applicant, session, data);

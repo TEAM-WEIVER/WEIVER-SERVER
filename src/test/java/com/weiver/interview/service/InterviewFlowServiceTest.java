@@ -553,12 +553,15 @@ class InterviewFlowServiceTest {
     }
 
     @Test
-    @DisplayName("답변 사전 검증: 질문 대기 상태의 미답변 질문이면 통과한다")
+    @DisplayName("답변 사전 검증: 질문 대기 상태의 미답변 질문이고 공고 분석이 인정됐으면 통과한다")
     void validateAnswerTarget_PassesForUnansweredQuestionInReadyState() {
         UUID sessionId = UUID.randomUUID();
-        InterviewSession session = session(sessionId, applicant(), InterviewSessionStatus.QUESTION_READY,
+        Applicant applicant = applicant();
+        ApplicantJobPosting posting = posting(applicant);
+        InterviewSession session = session(sessionId, applicant, posting, InterviewSessionStatus.QUESTION_READY,
                 List.of(InterviewTurnDTO.questionOnly("S_01_00", 1, "첫 질문")));
         given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        given(interviewReadinessService.evaluate(posting)).willReturn(ready("DEVELOPER", "BACKEND"));
 
         assertThatNoException().isThrownBy(() ->
                 interviewFlowService.validateAnswerTarget(sessionId, APPLICANT_PUBLIC_ID, "S_01_00", 1));
@@ -620,6 +623,42 @@ class InterviewFlowServiceTest {
         assertThatThrownBy(() -> interviewFlowService.validateAnswerTarget(sessionId, APPLICANT_PUBLIC_ID, "S_01_00", 1))
                 .isInstanceOf(BusinessException.class)
                 .extracting("code").isEqualTo(ErrorCode.BAD_REQUEST);
+    }
+
+    @Test
+    @DisplayName("답변 사전 검증: 공고가 없는 과거 세션이면 답변 제출과 같은 오류로 거절한다")
+    void validateAnswerTarget_RejectsSessionWithoutPosting() {
+        // given
+        UUID sessionId = UUID.randomUUID();
+        InterviewSession session = session(sessionId, applicant(), InterviewSessionStatus.QUESTION_READY,
+                List.of(InterviewTurnDTO.questionOnly("S_01_00", 1, "첫 질문")));
+        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+
+        // when & then
+        assertThatThrownBy(() -> interviewFlowService.validateAnswerTarget(sessionId, APPLICANT_PUBLIC_ID, "S_01_00", 1))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("지원 공고가 연결되지 않은 면접은 이어서 진행할 수 없습니다. 공고를 선택해 새 면접을 시작해 주세요.")
+                .extracting("code").isEqualTo(ErrorCode.APPLICANT_ANALYSIS_NOT_COMPLETED);
+    }
+
+    @Test
+    @DisplayName("답변 사전 검증: 공고에 인정된 서류 분석 성공이 없으면 답변 제출과 같은 오류로 거절한다")
+    void validateAnswerTarget_RejectsWhenPostingHasNoAcceptedAnalysis() {
+        // given
+        Applicant applicant = applicant();
+        ApplicantJobPosting posting = posting(applicant);
+        UUID sessionId = UUID.randomUUID();
+        InterviewSession session = session(sessionId, applicant, posting, InterviewSessionStatus.QUESTION_READY,
+                List.of(InterviewTurnDTO.questionOnly("S_01_00", 1, "첫 질문")));
+        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        given(interviewReadinessService.evaluate(posting))
+                .willReturn(blocked(PostingAnalysisGuidanceType.DOCUMENT_ANALYSIS_FAILED));
+
+        // when & then
+        assertThatThrownBy(() -> interviewFlowService.validateAnswerTarget(sessionId, APPLICANT_PUBLIC_ID, "S_01_00", 1))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage(REJECTION_MESSAGES.get(PostingAnalysisGuidanceType.DOCUMENT_ANALYSIS_FAILED))
+                .extracting("code").isEqualTo(ErrorCode.APPLICANT_ANALYSIS_NOT_COMPLETED);
     }
 
     @Test
@@ -896,7 +935,7 @@ class InterviewFlowServiceTest {
         Map<String, Object> evaluation = validEvaluation();
 
         given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
-        given(applicantRepository.findById(1L)).willReturn(Optional.of(applicant));
+        given(applicantRepository.findWithLockByApplicantId(1L)).willReturn(Optional.of(applicant));
         given(detailAnalysisReportRepository.findByInterviewSession_InterviewSessionId(sessionId)).willReturn(Optional.empty());
         given(technicalSkillReportRepository.findByApplicant_ApplicantId(1L)).willReturn(Optional.empty());
         given(cultureReportRepository.findByApplicant_ApplicantId(1L)).willReturn(Optional.empty());
@@ -965,7 +1004,7 @@ class InterviewFlowServiceTest {
         evaluation.put("evaluation_version", "updated-version");
 
         given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
-        given(applicantRepository.findById(1L)).willReturn(Optional.of(applicant));
+        given(applicantRepository.findWithLockByApplicantId(1L)).willReturn(Optional.of(applicant));
         given(detailAnalysisReportRepository.findByInterviewSession_InterviewSessionId(sessionId)).willReturn(Optional.of(existing));
         given(technicalSkillReportRepository.findByApplicant_ApplicantId(1L)).willReturn(Optional.of(technicalSkillReport));
         given(cultureReportRepository.findByApplicant_ApplicantId(1L)).willReturn(Optional.of(cultureReport));
@@ -1055,7 +1094,7 @@ class InterviewFlowServiceTest {
         UUID sessionId = UUID.randomUUID();
         InterviewSession session = session(sessionId, applicant, InterviewSessionStatus.REPORT_REQUESTED, List.of());
         given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
-        given(applicantRepository.findById(1L)).willReturn(Optional.of(applicant));
+        given(applicantRepository.findWithLockByApplicantId(1L)).willReturn(Optional.of(applicant));
         given(detailAnalysisReportRepository.findByInterviewSession_InterviewSessionId(sessionId)).willReturn(Optional.empty());
         given(technicalSkillReportRepository.findByApplicant_ApplicantId(1L)).willReturn(Optional.empty());
         given(cultureReportRepository.findByApplicant_ApplicantId(1L)).willReturn(Optional.empty());
@@ -1070,7 +1109,7 @@ class InterviewFlowServiceTest {
         InterviewSession session = session(sessionId, applicant, InterviewSessionStatus.REPORT_REQUESTED, List.of());
 
         given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
-        given(applicantRepository.findById(1L)).willReturn(Optional.of(applicant));
+        given(applicantRepository.findWithLockByApplicantId(1L)).willReturn(Optional.of(applicant));
         given(detailAnalysisReportRepository.findByInterviewSession_InterviewSessionId(sessionId)).willReturn(Optional.empty());
         given(technicalSkillReportRepository.findByApplicant_ApplicantId(1L)).willReturn(Optional.empty());
         given(cultureReportRepository.findByApplicant_ApplicantId(1L)).willReturn(Optional.empty());
@@ -1114,6 +1153,29 @@ class InterviewFlowServiceTest {
                 .hasMessage("interview report completed event is out of order");
 
         verifyNoInteractions(detailAnalysisReportRepository);
+    }
+
+    @Test
+    @DisplayName("지원자가 없어도 없는 세션은 INTERVIEW_SESSION_NOT_FOUND, applicant_id 불일치는 재처리 불가로 구분한다")
+    void handleReportCompleted_KeepsErrorDistinctionWhenApplicantIsMissing() {
+        // given: applicant_id 1은 없는 지원자다. 두 번째 세션은 다른 지원자의 것이다.
+        UUID missing = UUID.randomUUID();
+        UUID foreign = UUID.randomUUID();
+        Applicant other = Applicant.builder().applicantId(2L).publicId("other-public-id").build();
+        given(interviewSessionRepository.findByInterviewSessionId(missing)).willReturn(Optional.empty());
+        given(interviewSessionRepository.findByInterviewSessionId(foreign)).willReturn(Optional.of(
+                session(foreign, other, InterviewSessionStatus.REPORT_REQUESTED, List.of())));
+
+        // when & then
+        assertThatThrownBy(() -> interviewFlowService.handleReportCompleted(
+                reportCompleted(missing, validEvaluation(), new CultureAxisData(0.1, 0.1))))
+                .isInstanceOf(BusinessException.class)
+                .extracting("code").isEqualTo(ErrorCode.INTERVIEW_SESSION_NOT_FOUND);
+        assertThatThrownBy(() -> interviewFlowService.handleReportCompleted(
+                reportCompleted(foreign, validEvaluation(), new CultureAxisData(0.1, 0.1))))
+                .isInstanceOf(NonRetryableEventException.class)
+                .hasMessage("applicant_id does not match interview_session_id");
+        verifyNoInteractions(detailAnalysisReportRepository, technicalSkillReportRepository, cultureReportRepository);
     }
 
     @ParameterizedTest(name = "[{index}] status={0}")
@@ -1192,7 +1254,7 @@ class InterviewFlowServiceTest {
         evaluation.remove("evaluation_version");
         criteriaOf(evaluation).put("logic", Map.of("score", 4.0));
         given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
-        given(applicantRepository.findById(1L)).willReturn(Optional.of(applicant));
+        given(applicantRepository.findWithLockByApplicantId(1L)).willReturn(Optional.of(applicant));
         given(detailAnalysisReportRepository.findByInterviewSession_InterviewSessionId(sessionId)).willReturn(Optional.empty());
         given(technicalSkillReportRepository.findByApplicant_ApplicantId(1L)).willReturn(Optional.empty());
         given(cultureReportRepository.findByApplicant_ApplicantId(1L)).willReturn(Optional.empty());
@@ -1392,7 +1454,7 @@ class InterviewFlowServiceTest {
                 .reportRequestedAt(LocalDateTime.now().minusSeconds(60))
                 .build();
         given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
-        given(applicantRepository.findById(1L)).willReturn(Optional.of(applicant));
+        given(applicantRepository.findWithLockByApplicantId(1L)).willReturn(Optional.of(applicant));
         given(detailAnalysisReportRepository.findByInterviewSession_InterviewSessionId(sessionId)).willReturn(Optional.empty());
         given(technicalSkillReportRepository.findByApplicant_ApplicantId(1L)).willReturn(Optional.empty());
         given(cultureReportRepository.findByApplicant_ApplicantId(1L)).willReturn(Optional.empty());
@@ -1420,7 +1482,7 @@ class InterviewFlowServiceTest {
                 .reportRequestedAt(LocalDateTime.now().minusSeconds(60))
                 .build();
         given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
-        given(applicantRepository.findById(1L)).willReturn(Optional.of(applicant));
+        given(applicantRepository.findWithLockByApplicantId(1L)).willReturn(Optional.of(applicant));
         given(detailAnalysisReportRepository.findByInterviewSession_InterviewSessionId(sessionId)).willReturn(Optional.empty());
         given(technicalSkillReportRepository.findByApplicant_ApplicantId(1L)).willReturn(Optional.empty());
         given(cultureReportRepository.findByApplicant_ApplicantId(1L)).willReturn(Optional.empty());
