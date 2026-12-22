@@ -2,19 +2,59 @@ package com.weiver.jobposting.repository;
 
 import com.weiver.jobposting.domain.PostingAnalysisAttempt;
 import com.weiver.jobposting.domain.PostingAnalysisAttempt.Stage;
+import com.weiver.jobposting.domain.PostingAnalysisAttempt.Status;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.Optional;
 
 public interface PostingAnalysisAttemptRepository extends JpaRepository<PostingAnalysisAttempt, Long> {
 
     Optional<PostingAnalysisAttempt> findByEventId(String eventId);
 
+    /** 공고 행 잠금 전에 엔티티를 1차 캐시에 올리지 않고 소유 공고 PK만 조회한다. */
+    @Query("select a.postingId from PostingAnalysisAttempt a where a.eventId = :eventId")
+    Optional<Long> findPostingIdByEventId(@Param("eventId") String eventId);
+
     Optional<PostingAnalysisAttempt> findByPostingIdAndStageAndAcceptedTrue(Long postingId, Stage stage);
 
     Optional<PostingAnalysisAttempt> findFirstByPostingIdAndStageOrderByAttemptIdDesc(Long postingId, Stage stage);
+
+    boolean existsByPostingIdAndStageAndStatus(Long postingId, Stage stage, Status status);
+
+    boolean existsByPostingIdAndStageAndJdVersion(Long postingId, Stage stage, int jdVersion);
+
+    boolean existsByPostingIdAndStageAndJdVersionAndSubmissionVersion(
+            Long postingId, Stage stage, int jdVersion, int submissionVersion);
+
+    List<PostingAnalysisAttempt> findAllByPostingIdAndStageOrderByAttemptIdAsc(Long postingId, Stage stage);
+
+    @Query("""
+            select a from PostingAnalysisAttempt a
+            where a.stage = :stage
+              and a.status = com.weiver.jobposting.domain.PostingAnalysisAttempt.Status.REQUESTED
+              and a.deadlineAt is not null
+              and a.deadlineAt <= :now
+            order by a.requestedAt asc, a.attemptId asc
+            """)
+    List<PostingAnalysisAttempt> findDelayedWithExplicitDeadline(
+            @Param("stage") Stage stage, @Param("now") OffsetDateTime now);
+
+    @Query("""
+            select a from PostingAnalysisAttempt a
+            where a.stage = :stage
+              and a.status = com.weiver.jobposting.domain.PostingAnalysisAttempt.Status.REQUESTED
+              and ((a.deadlineAt is not null and a.deadlineAt <= :now)
+                   or (a.deadlineAt is null and a.requestedAt <= :requestedCutoff))
+            order by a.requestedAt asc, a.attemptId asc
+            """)
+    List<PostingAnalysisAttempt> findDelayedByDeadlineOrRequestedAt(
+            @Param("stage") Stage stage,
+            @Param("now") OffsetDateTime now,
+            @Param("requestedCutoff") OffsetDateTime requestedCutoff);
 
     /** READ COMMITTED에서도 재시도 성공과 기존 입력의 대체 ID를 같은 스냅샷에서 읽는다. */
     @Query(value = """

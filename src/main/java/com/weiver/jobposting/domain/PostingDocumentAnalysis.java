@@ -130,6 +130,13 @@ public class PostingDocumentAnalysis extends BaseTimeEntity {
     /** 같은 공고의 제출본과 성공한 JD 분석으로 요청 행을 만든다. */
     public static PostingDocumentAnalysis request(PostingDocumentSubmission submission, PostingJdAnalysis jdAnalysis,
                                                   String eventId, OffsetDateTime requestedAt) {
+        return request(submission, jdAnalysis, eventId, requestedAt, null);
+    }
+
+    /** 같은 공고의 제출본과 성공한 JD 분석으로 요청 행을 만들고, 설정된 경우 응답 지연 기준 시각을 기록한다. */
+    public static PostingDocumentAnalysis request(PostingDocumentSubmission submission, PostingJdAnalysis jdAnalysis,
+                                                  String eventId, OffsetDateTime requestedAt,
+                                                  OffsetDateTime deadlineAt) {
         Objects.requireNonNull(submission, "submission must not be null");
         Objects.requireNonNull(jdAnalysis, "jdAnalysis must not be null");
         if (jdAnalysis.getJdVersion() < 1) {
@@ -150,6 +157,7 @@ public class PostingDocumentAnalysis extends BaseTimeEntity {
                 .eventId(Objects.requireNonNull(eventId, "eventId must not be null"))
                 .status(PostingDocumentAnalysisStatus.REQUESTED)
                 .requestedAt(Objects.requireNonNull(requestedAt, "requestedAt must not be null"))
+                .deadlineAt(deadlineAt)
                 .build();
     }
 
@@ -164,6 +172,10 @@ public class PostingDocumentAnalysis extends BaseTimeEntity {
 
     public boolean isSucceeded() {
         return status == PostingDocumentAnalysisStatus.SUCCEEDED;
+    }
+
+    public boolean isFailed() {
+        return status == PostingDocumentAnalysisStatus.FAILED;
     }
 
     /** 완료 이벤트의 correlation_id가 이 요청의 event_id와 같은지. */
@@ -231,6 +243,10 @@ public class PostingDocumentAnalysis extends BaseTimeEntity {
     }
 
     void reopenAfterFailure() {
+        reopenAfterFailure(null);
+    }
+
+    void reopenAfterFailure(OffsetDateTime deadlineAt) {
         if (status != PostingDocumentAnalysisStatus.FAILED) {
             throw new IllegalStateException("실패한 분석만 재시도할 수 있습니다.");
         }
@@ -238,6 +254,6 @@ public class PostingDocumentAnalysis extends BaseTimeEntity {
         errorStage = errorCode = null;
         finishedAt = null;
         job = role = portfolioStatus = portfolioIssue = null;
-        deadlineAt = null;
+        this.deadlineAt = deadlineAt;
     }
 }

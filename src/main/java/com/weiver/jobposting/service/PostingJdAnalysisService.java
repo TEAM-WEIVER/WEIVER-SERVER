@@ -23,6 +23,8 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.time.OffsetDateTime;
+
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -71,35 +73,56 @@ public class PostingJdAnalysisService {
         // 먼저 공고를 잠가 수정과 완료 처리가 같은 버전을 기준으로 동작하게 한다.
         ApplicantJobPosting posting = postings.findForAnalysisUpdate(data.postingPublicId(), data.applicantId())
                 .orElse(null);
-        if (posting == null || (data.jdVersion() != null && data.jdVersion() != posting.getJdVersion())) {
+        if (posting == null) {
             return;
+        }
+        applyLocked(posting, correlationId, data, OffsetDateTime.now());
+    }
+
+    /** 공고 행 잠금 안에서 JD 완료 결과(실제 회신 또는 대조 재사용 결과)를 반영한다. 반영되면 true다. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean applyLocked(ApplicantJobPosting posting, String correlationId,
+                               PostingJdAnalysisCompletedData data, OffsetDateTime finishedAt) {
+        if (posting == null || (data.jdVersion() != null && data.jdVersion() != posting.getJdVersion())) {
+            return false;
         }
         PostingJdAnalysis analysis = analyses.findByPosting_JobPostingIdAndJdVersion(
                 posting.getJobPostingId(), posting.getJdVersion()).orElse(null);
-        if (analysis == null || analysis.getStatus() != PostingJdAnalysis.Status.REQUESTED) {
-            return;
+        if (analysis == null || !analysis.isRequested()) {
+            return false;
         }
         var attempt = attempts.findByEventId(correlationId).orElse(null);
         if (attempt == null) {
-            if (!analysis.getEventId().equals(correlationId)) {
-                return;
+            if (!analysis.getEventId().equals(correlationId)
+                    || attempts.existsByPostingIdAndStageAndJdVersion(
+                            posting.getJobPostingId(), PostingAnalysisAttempt.Stage.JD, analysis.getJdVersion())) {
+                return false;
             }
             attempt = PostingAnalysisAttempt.first(analysis, null);
             attempts.save(attempt);
-        } else if (attempt.getStage() != PostingAnalysisAttempt.Stage.JD
-                || attempt.getStatus() != PostingAnalysisAttempt.Status.REQUESTED
-                || !attempt.getPostingId().equals(posting.getJobPostingId())
-                || attempt.getJdVersion() != analysis.getJdVersion()) {
-            return;
+        } else {
+            if (attempt.getStage() != PostingAnalysisAttempt.Stage.JD
+                    || !attempt.isRequested()
+                    || !attempt.getPostingId().equals(posting.getJobPostingId())
+                    || attempt.getJdVersion() != analysis.getJdVersion()) {
+                return false;
+            }
+            var latest = attempts.findFirstByPostingIdAndStageOrderByAttemptIdDesc(
+                    posting.getJobPostingId(), PostingAnalysisAttempt.Stage.JD).orElse(null);
+            if (latest != null && !latest.getEventId().equals(attempt.getEventId())) {
+                return false;
+            }
         }
         if (data.outcome() == PostingJdAnalysisCompletedData.Outcome.FAILED) {
-            analysis.fail(data.error().stage(), data.error().code());
+            analysis.fail(data.error().stage(), data.error().code(), finishedAt);
             attempt.finishJd(false);
-            return;
+            return true;
         }
         boolean first = !analyses.existsByPosting_JobPostingIdAndStatus(
-                posting.getJobPostingId(), PostingJdAnalysis.Status.SUCCEEDED);
-        analysis.succeed(data.jdStatus(), data.result());
+                posting.getJobPostingId(), PostingJdAnalysis.Status.SUCCEEDED)
+                && attempts.findByPostingIdAndStageAndAcceptedTrue(
+                        posting.getJobPostingId(), PostingAnalysisAttempt.Stage.JD).isEmpty();
+        analysis.succeed(data.jdStatus(), data.result(), finishedAt);
         attempt.finishJd(first);
         // 서류가 먼저 제출됐으면 같은 공고 잠금 안에서 서류 분석을 요청한다(INSUFFICIENT 포함).
         if (attempt.getSubmissionVersion() == null) {
@@ -107,5 +130,6 @@ public class PostingJdAnalysisService {
         } else {
             documentAnalysisRequests.requestIfReady(posting, attempt.getSubmissionVersion());
         }
+        return true;
     }
 }

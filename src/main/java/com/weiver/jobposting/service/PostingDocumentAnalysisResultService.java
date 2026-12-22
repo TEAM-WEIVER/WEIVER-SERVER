@@ -16,6 +16,7 @@ import com.weiver.jobposting.type.PostingPortfolioStatus;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
@@ -42,6 +43,14 @@ public class PostingDocumentAnalysisResultService {
     private final PostingDocumentAnalysisRepository analyses;
     private final PostingAnalysisAttemptRepository attempts;
 
+    /** 완료 결과 반영 결과(대조 재사용 경로와 결과 구분용). */
+    public enum ApplyOutcome {
+        SUCCEEDED,
+        REJECTED_AS_FAILED,
+        FAILED,
+        IGNORED
+    }
+
     @Transactional
     public void complete(String correlationId, PostingDocumentAnalysisCompletedData data) {
         // 1. 공고를 먼저 잠가 공고 수정·재제출·다른 회신과 같은 상태를 기준으로 판단한다. 소유자가 다르면 찾지 못한다.
@@ -51,13 +60,28 @@ public class PostingDocumentAnalysisResultService {
             logIgnored(data, "POSTING_NOT_FOUND");
             return;
         }
+        applyLocked(posting, correlationId, data, OffsetDateTime.now());
+    }
+
+    /** 공고 행 잠금 안에서 서류 완료 결과(실제 회신 또는 대조 재사용 결과)를 #260 수락 기준으로 반영한다. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public ApplyOutcome applyLocked(ApplicantJobPosting posting, String correlationId,
+                                    PostingDocumentAnalysisCompletedData data, OffsetDateTime finishedAt) {
         // 2. 요청 event_id로 행을 찾는다.
         var attempt = attempts.findByEventId(correlationId).orElse(null);
-        if (attempt != null && (attempt.getStage() != PostingAnalysisAttempt.Stage.DOCUMENT
-                || attempt.getStatus() != PostingAnalysisAttempt.Status.REQUESTED
-                || !attempt.getPostingId().equals(posting.getJobPostingId()))) {
-            logIgnored(data, "ATTEMPT_MISMATCH");
-            return;
+        if (attempt != null) {
+            if (attempt.getStage() != PostingAnalysisAttempt.Stage.DOCUMENT
+                    || !attempt.isRequested()
+                    || !attempt.getPostingId().equals(posting.getJobPostingId())) {
+                logIgnored(data, "ATTEMPT_MISMATCH");
+                return ApplyOutcome.IGNORED;
+            }
+            var latestAttempt = attempts.findFirstByPostingIdAndStageOrderByAttemptIdDesc(
+                    posting.getJobPostingId(), PostingAnalysisAttempt.Stage.DOCUMENT).orElse(null);
+            if (latestAttempt != null && !latestAttempt.getEventId().equals(attempt.getEventId())) {
+                logIgnored(data, "STALE_ATTEMPT");
+                return ApplyOutcome.IGNORED;
+            }
         }
         PostingDocumentAnalysis analysis = attempt == null
                 ? analyses.findByEventId(correlationId).orElse(null)
@@ -65,40 +89,47 @@ public class PostingDocumentAnalysisResultService {
                         attempt.getPostingId(), attempt.getJdVersion(), attempt.getSubmissionVersion()).orElse(null);
         if (analysis == null) {
             logIgnored(data, "ANALYSIS_NOT_FOUND");
-            return;
+            return ApplyOutcome.IGNORED;
+        }
+        if (attempt == null && attempts.existsByPostingIdAndStageAndJdVersionAndSubmissionVersion(
+                posting.getJobPostingId(), PostingAnalysisAttempt.Stage.DOCUMENT,
+                analysis.getJdVersion(), analysis.getSubmissionVersion())) {
+            logIgnored(data, "STALE_ATTEMPT");
+            return ApplyOutcome.IGNORED;
         }
         // 3. 잠근 공고의 행인지.
         if (!posting.getJobPostingId().equals(analysis.getJobPosting().getJobPostingId())) {
             logIgnored(data, "POSTING_MISMATCH");
-            return;
+            return ApplyOutcome.IGNORED;
         }
         // 4. 회신의 공고·두 버전이 요청과 같은지.
         if (!analysis.matches(data.postingPublicId(), data.jdVersion(), data.submissionVersion())) {
             logIgnored(data, "REQUEST_MISMATCH");
-            return;
+            return ApplyOutcome.IGNORED;
         }
         // 5. 현재 JD 버전과 최신 제출본의 회신인지.
         if (data.jdVersion() != posting.getJdVersion()) {
             logIgnored(data, "NOT_CURRENT_JD_VERSION");
-            return;
+            return ApplyOutcome.IGNORED;
         }
         PostingDocumentSubmission latest = submissions
                 .findTopByJobPosting_JobPostingIdOrderBySubmissionVersionDesc(posting.getJobPostingId())
                 .orElse(null);
         if (latest == null || data.submissionVersion() != latest.getSubmissionVersion()) {
             logIgnored(data, "NOT_LATEST_SUBMISSION");
-            return;
+            return ApplyOutcome.IGNORED;
         }
         // 6. 아직 회신을 받지 않은 요청인지.
         if (!analysis.isRequested()) {
             logIgnored(data, "NOT_REQUESTED", analysis.getStatus());
-            return;
+            return ApplyOutcome.IGNORED;
         }
         // 7. 공고에 이미 인정된 성공이 있으면 늦은 회신이다. 행은 REQUESTED로 둔다.
-        if (analyses.findFirstByJobPosting_JobPostingIdAndStatusOrderByFinishedAtAscDocumentAnalysisIdAsc(
-                posting.getJobPostingId(), PostingDocumentAnalysisStatus.SUCCEEDED).isPresent()) {
+        if (attempts.findAcceptedEventId(posting.getJobPostingId(), PostingAnalysisAttempt.Stage.DOCUMENT.name()).isPresent()
+                || analyses.findFirstByJobPosting_JobPostingIdAndStatusOrderByFinishedAtAscDocumentAnalysisIdAsc(
+                        posting.getJobPostingId(), PostingDocumentAnalysisStatus.SUCCEEDED).isPresent()) {
             logIgnored(data, "ALREADY_SUCCEEDED");
-            return;
+            return ApplyOutcome.IGNORED;
         }
 
         // 8. 반영. 4·5단계로 latest가 이 요청의 제출본임이 확인됐다.
@@ -106,17 +137,17 @@ public class PostingDocumentAnalysisResultService {
             attempt = PostingAnalysisAttempt.first(analysis);
             attempts.save(attempt);
         }
-        applyResult(analysis, latest, data);
+        ApplyOutcome outcome = applyResult(analysis, latest, data, finishedAt);
         attempt.finishDocument(analysis);
+        return outcome;
     }
 
-    private void applyResult(PostingDocumentAnalysis analysis, PostingDocumentSubmission latest,
-                             PostingDocumentAnalysisCompletedData data) {
-        OffsetDateTime finishedAt = OffsetDateTime.now();
+    private ApplyOutcome applyResult(PostingDocumentAnalysis analysis, PostingDocumentSubmission latest,
+                                     PostingDocumentAnalysisCompletedData data, OffsetDateTime finishedAt) {
         if (data.outcome() == Outcome.FAILED) {
             analysis.markFailed(data.error().stage(), data.error().code(), data.portfolioStatus(),
                     data.portfolioIssue(), finishedAt);
-            return;
+            return ApplyOutcome.FAILED;
         }
         String rejection = rejectionReason(latest, data);
         if (rejection != null) {
@@ -127,9 +158,10 @@ public class PostingDocumentAnalysisResultService {
                     !StringUtils.hasText(data.job()), !StringUtils.hasText(data.role()));
             analysis.rejectSuccess(rejection, data.job(), data.role(), data.portfolioStatus(), data.portfolioIssue(),
                     finishedAt);
-            return;
+            return ApplyOutcome.REJECTED_AS_FAILED;
         }
         analysis.markSucceeded(data.job(), data.role(), data.portfolioStatus(), data.portfolioIssue(), finishedAt);
+        return ApplyOutcome.SUCCEEDED;
     }
 
     /** 성공 회신을 인정하지 않을 사유. 인정하면 null이다. 두 사유가 겹치면 포트폴리오 사유를 쓴다. */
