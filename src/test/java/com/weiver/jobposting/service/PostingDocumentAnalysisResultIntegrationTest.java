@@ -116,7 +116,7 @@ class PostingDocumentAnalysisResultIntegrationTest {
     @EnableJpaRepositories("com.weiver")
     @EnableConfigurationProperties(RabbitMqProperties.class)
     @Import({PostingAnalysisAttemptService.class, PostingDocumentAnalysisResultService.class, PostingDocumentAnalysisCompletedHandler.class,
-            InterviewReadinessService.class, ApplicantJobPostingService.class, ApplicantProvider.class,
+            InterviewReadinessService.class, ApplicantJobPostingService.class, PostingEditLockService.class, ApplicantProvider.class,
             RabbitTopologyConfig.class, RabbitMessageConfig.class,
             DomainEventListener.class, DomainEventDispatcher.class, EventEnvelopeValidator.class,
             JpaAuditingConfig.class, QueryDslConfig.class})

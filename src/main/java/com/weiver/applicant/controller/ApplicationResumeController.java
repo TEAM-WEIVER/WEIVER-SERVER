@@ -38,6 +38,10 @@ import org.springframework.web.bind.annotation.*;
 @RequiredArgsConstructor
 public class ApplicationResumeController {
 
+    /** 공고별 서류 편집 잠금(#265) 거절 코드. */
+    static final String DOCUMENT_LOCK_ERRORS = "\n\n- 409 `POSTING_ANALYSIS_IN_PROGRESS`(공고 분석 진행 중) "
+            + "/ 409 `POSTING_DOCUMENTS_LOCKED`(서류 분석이 완료된 공고)";
+
     private final ResumeService resumeService;
     private final ResumeItemService resumeItemService;
 
@@ -52,7 +56,7 @@ public class ApplicationResumeController {
 
     @Operation(summary = "공고별 이력서 생성",
             description = "source=EMPTY는 빈 이력서, source=MASTER는 마스터 이력서 항목을 복사합니다(마스터가 없으면 빈 이력서). "
-                    + "이미 있으면 409 RESUME_ALREADY_EXISTS입니다.")
+                    + "이미 있으면 409 RESUME_ALREADY_EXISTS입니다." + DOCUMENT_LOCK_ERRORS)
     @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<ResumeResponseDTO>> createApplicationResume(
             @AuthenticationPrincipal @Parameter(hidden = true) AuthenticatedPrincipal principal,
@@ -63,7 +67,7 @@ public class ApplicationResumeController {
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.created(response, "공고별 이력서를 만들었습니다."));
     }
 
-    @Operation(summary = "공고별 이력서 학력 추가", description = "한 칸을 저장합니다. 응답에 생성된 항목 ID가 담깁니다.")
+    @Operation(summary = "공고별 이력서 학력 추가", description = "한 칸을 저장합니다. 응답에 생성된 항목 ID가 담깁니다." + DOCUMENT_LOCK_ERRORS)
     @PostMapping(value = "/educations", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<EducationDetailResponseDTO>> addEducation(
             @AuthenticationPrincipal @Parameter(hidden = true) AuthenticatedPrincipal principal,
@@ -73,7 +77,7 @@ public class ApplicationResumeController {
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.created(response, "학력 항목을 추가했습니다."));
     }
 
-    @Operation(summary = "공고별 이력서 학력 수정", description = "한 칸의 전체 값을 보냅니다. 다른 이력서 소속 항목이면 404입니다.")
+    @Operation(summary = "공고별 이력서 학력 수정", description = "한 칸의 전체 값을 보냅니다. 다른 이력서 소속 항목이면 404입니다." + DOCUMENT_LOCK_ERRORS)
     @PatchMapping(value = "/educations/{itemId}", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<EducationDetailResponseDTO>> updateEducation(
             @AuthenticationPrincipal @Parameter(hidden = true) AuthenticatedPrincipal principal,
@@ -83,7 +87,7 @@ public class ApplicationResumeController {
         return ResponseEntity.ok(ApiResponse.success(resumeItemService.updateEducation(scope(principal, postingPublicId), itemId, request)));
     }
 
-    @Operation(summary = "공고별 이력서 학력 삭제", description = "다른 이력서 소속 항목이면 404입니다.")
+    @Operation(summary = "공고별 이력서 학력 삭제", description = "다른 이력서 소속 항목이면 404입니다." + DOCUMENT_LOCK_ERRORS)
     @DeleteMapping("/educations/{itemId}")
     public ResponseEntity<ApiResponse<Void>> deleteEducation(
             @AuthenticationPrincipal @Parameter(hidden = true) AuthenticatedPrincipal principal,
@@ -93,7 +97,7 @@ public class ApplicationResumeController {
         return ResponseEntity.ok(ApiResponse.success("학력 항목을 삭제했습니다."));
     }
 
-    @Operation(summary = "공고별 이력서 경력 추가", description = "한 칸을 저장합니다. 응답에 생성된 항목 ID가 담깁니다.")
+    @Operation(summary = "공고별 이력서 경력 추가", description = "한 칸을 저장합니다. 응답에 생성된 항목 ID가 담깁니다." + DOCUMENT_LOCK_ERRORS)
     @PostMapping(value = "/experiences", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<WorkExperienceDetailResponseDTO>> addExperience(
             @AuthenticationPrincipal @Parameter(hidden = true) AuthenticatedPrincipal principal,
@@ -103,7 +107,7 @@ public class ApplicationResumeController {
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.created(response, "경력 항목을 추가했습니다."));
     }
 
-    @Operation(summary = "공고별 이력서 경력 수정", description = "한 칸의 전체 값을 보냅니다. 다른 이력서 소속 항목이면 404입니다.")
+    @Operation(summary = "공고별 이력서 경력 수정", description = "한 칸의 전체 값을 보냅니다. 다른 이력서 소속 항목이면 404입니다." + DOCUMENT_LOCK_ERRORS)
     @PatchMapping(value = "/experiences/{itemId}", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<WorkExperienceDetailResponseDTO>> updateExperience(
             @AuthenticationPrincipal @Parameter(hidden = true) AuthenticatedPrincipal principal,
@@ -113,7 +117,7 @@ public class ApplicationResumeController {
         return ResponseEntity.ok(ApiResponse.success(resumeItemService.updateExperience(scope(principal, postingPublicId), itemId, request)));
     }
 
-    @Operation(summary = "공고별 이력서 경력 삭제", description = "다른 이력서 소속 항목이면 404입니다.")
+    @Operation(summary = "공고별 이력서 경력 삭제", description = "다른 이력서 소속 항목이면 404입니다." + DOCUMENT_LOCK_ERRORS)
     @DeleteMapping("/experiences/{itemId}")
     public ResponseEntity<ApiResponse<Void>> deleteExperience(
             @AuthenticationPrincipal @Parameter(hidden = true) AuthenticatedPrincipal principal,
@@ -123,7 +127,7 @@ public class ApplicationResumeController {
         return ResponseEntity.ok(ApiResponse.success("경력 항목을 삭제했습니다."));
     }
 
-    @Operation(summary = "공고별 이력서 자격증 추가", description = "한 칸을 저장합니다. 응답에 생성된 항목 ID가 담깁니다.")
+    @Operation(summary = "공고별 이력서 자격증 추가", description = "한 칸을 저장합니다. 응답에 생성된 항목 ID가 담깁니다." + DOCUMENT_LOCK_ERRORS)
     @PostMapping(value = "/certificates", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<CertificateDetailResponseDTO>> addCertificate(
             @AuthenticationPrincipal @Parameter(hidden = true) AuthenticatedPrincipal principal,
@@ -133,7 +137,7 @@ public class ApplicationResumeController {
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.created(response, "자격증 항목을 추가했습니다."));
     }
 
-    @Operation(summary = "공고별 이력서 자격증 수정", description = "한 칸의 전체 값을 보냅니다. 다른 이력서 소속 항목이면 404입니다.")
+    @Operation(summary = "공고별 이력서 자격증 수정", description = "한 칸의 전체 값을 보냅니다. 다른 이력서 소속 항목이면 404입니다." + DOCUMENT_LOCK_ERRORS)
     @PatchMapping(value = "/certificates/{itemId}", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<CertificateDetailResponseDTO>> updateCertificate(
             @AuthenticationPrincipal @Parameter(hidden = true) AuthenticatedPrincipal principal,
@@ -143,7 +147,7 @@ public class ApplicationResumeController {
         return ResponseEntity.ok(ApiResponse.success(resumeItemService.updateCertificate(scope(principal, postingPublicId), itemId, request)));
     }
 
-    @Operation(summary = "공고별 이력서 자격증 삭제", description = "다른 이력서 소속 항목이면 404입니다.")
+    @Operation(summary = "공고별 이력서 자격증 삭제", description = "다른 이력서 소속 항목이면 404입니다." + DOCUMENT_LOCK_ERRORS)
     @DeleteMapping("/certificates/{itemId}")
     public ResponseEntity<ApiResponse<Void>> deleteCertificate(
             @AuthenticationPrincipal @Parameter(hidden = true) AuthenticatedPrincipal principal,
@@ -153,7 +157,7 @@ public class ApplicationResumeController {
         return ResponseEntity.ok(ApiResponse.success("자격증 항목을 삭제했습니다."));
     }
 
-    @Operation(summary = "공고별 이력서 수상 추가", description = "한 칸을 저장합니다. 응답에 생성된 항목 ID가 담깁니다.")
+    @Operation(summary = "공고별 이력서 수상 추가", description = "한 칸을 저장합니다. 응답에 생성된 항목 ID가 담깁니다." + DOCUMENT_LOCK_ERRORS)
     @PostMapping(value = "/awards", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<AwardDetailResponseDTO>> addAward(
             @AuthenticationPrincipal @Parameter(hidden = true) AuthenticatedPrincipal principal,
@@ -163,7 +167,7 @@ public class ApplicationResumeController {
         return ResponseEntity.status(HttpStatus.CREATED).body(ApiResponse.created(response, "수상 항목을 추가했습니다."));
     }
 
-    @Operation(summary = "공고별 이력서 수상 수정", description = "한 칸의 전체 값을 보냅니다. 다른 이력서 소속 항목이면 404입니다.")
+    @Operation(summary = "공고별 이력서 수상 수정", description = "한 칸의 전체 값을 보냅니다. 다른 이력서 소속 항목이면 404입니다." + DOCUMENT_LOCK_ERRORS)
     @PatchMapping(value = "/awards/{itemId}", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<AwardDetailResponseDTO>> updateAward(
             @AuthenticationPrincipal @Parameter(hidden = true) AuthenticatedPrincipal principal,
@@ -173,7 +177,7 @@ public class ApplicationResumeController {
         return ResponseEntity.ok(ApiResponse.success(resumeItemService.updateAward(scope(principal, postingPublicId), itemId, request)));
     }
 
-    @Operation(summary = "공고별 이력서 수상 삭제", description = "다른 이력서 소속 항목이면 404입니다.")
+    @Operation(summary = "공고별 이력서 수상 삭제", description = "다른 이력서 소속 항목이면 404입니다." + DOCUMENT_LOCK_ERRORS)
     @DeleteMapping("/awards/{itemId}")
     public ResponseEntity<ApiResponse<Void>> deleteAward(
             @AuthenticationPrincipal @Parameter(hidden = true) AuthenticatedPrincipal principal,

@@ -35,6 +35,8 @@ import com.weiver.global.exception.ErrorCode;
 import com.weiver.global.s3.service.S3Service;
 import com.weiver.jobposting.dto.request.ApplicantJobPostingRequestDTO;
 import com.weiver.jobposting.repository.ApplicantJobPostingRepository;
+import com.weiver.jobposting.service.PostingAnalysisAttemptService;
+import com.weiver.jobposting.service.PostingEditLockService;
 import com.weiver.jobposting.service.ApplicantJobPostingService;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.AfterEach;
@@ -87,6 +89,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
         ResumeItemService.class,
         ApplicantProvider.class,
         ApplicantJobPostingService.class,
+        PostingEditLockService.class,
+        PostingAnalysisAttemptService.class,
         EducationService.class,
         WorkExperienceService.class,
         AwardService.class,

@@ -176,10 +176,26 @@ class ResumeServiceTest {
     }
 
     @Test
+    @DisplayName("공고 편집 잠금(분석 진행 중·서류 분석 완료)에 걸리면 그 409를 그대로 전파하고 저장하지 않는다")
+    void createApplicationResume_Locked_Conflict() {
+        // given
+        given(applicantJobPostingService.requireOwnedPostingForDocumentEdit(APPLICANT_ID, POSTING_ID))
+                .willThrow(new BusinessException(ErrorCode.POSTING_DOCUMENTS_LOCKED));
+
+        // when & then
+        assertThatThrownBy(() -> resumeService.createApplicationResume(APPLICANT_ID, POSTING_ID,
+                new ResumeCreateRequestDTO(ResumeSource.MASTER)))
+                .isInstanceOf(BusinessException.class)
+                .extracting("code").isEqualTo(ErrorCode.POSTING_DOCUMENTS_LOCKED);
+        then(resumeRepository).should(never()).saveAndFlush(any());
+        then(resumeRepository).should(never()).findByApplicantAndResumeType(any(), any());
+    }
+
+    @Test
     @DisplayName("이미 공고별 이력서가 있으면 RESUME_ALREADY_EXISTS(409)로 거부하고 저장하지 않는다")
     void createApplicationResume_Existing_Conflict() {
         // given
-        given(applicantJobPostingService.requireOwnedPosting(APPLICANT_ID, POSTING_ID)).willReturn(posting);
+        given(applicantJobPostingService.requireOwnedPostingForDocumentEdit(APPLICANT_ID, POSTING_ID)).willReturn(posting);
         given(resumeRepository.existsByJobPosting(posting)).willReturn(true);
 
         // when & then
@@ -194,7 +210,7 @@ class ResumeServiceTest {
     @DisplayName("동시 생성의 패자는 유일 제약 위반을 RESUME_ALREADY_EXISTS로 바꿔 받는다")
     void createApplicationResume_UniqueViolation_Conflict() {
         // given
-        given(applicantJobPostingService.requireOwnedPosting(APPLICANT_ID, POSTING_ID)).willReturn(posting);
+        given(applicantJobPostingService.requireOwnedPostingForDocumentEdit(APPLICANT_ID, POSTING_ID)).willReturn(posting);
         given(resumeRepository.existsByJobPosting(posting)).willReturn(false);
         given(resumeRepository.saveAndFlush(any(Resume.class))).willThrow(new DataIntegrityViolationException("dup"));
 
@@ -209,7 +225,7 @@ class ResumeServiceTest {
     @DisplayName("EMPTY로 만들면 항목을 복사하지 않고 마스터도 조회하지 않는다")
     void createApplicationResume_Empty_NoCopy() {
         // given
-        given(applicantJobPostingService.requireOwnedPosting(APPLICANT_ID, POSTING_ID)).willReturn(posting);
+        given(applicantJobPostingService.requireOwnedPostingForDocumentEdit(APPLICANT_ID, POSTING_ID)).willReturn(posting);
         given(resumeRepository.saveAndFlush(any(Resume.class))).willAnswer(invocation -> invocation.getArgument(0));
 
         // when
@@ -230,7 +246,7 @@ class ResumeServiceTest {
         Education original = Education.create(master, educationDto());
         ReflectionTestUtils.setField(original, "educationId", 1L);
         Award award = Award.create(master, new AwardItemRequestDTO("상", "기관", LocalDate.of(2024, 1, 1), "설명"));
-        given(applicantJobPostingService.requireOwnedPosting(APPLICANT_ID, POSTING_ID)).willReturn(posting);
+        given(applicantJobPostingService.requireOwnedPostingForDocumentEdit(APPLICANT_ID, POSTING_ID)).willReturn(posting);
         given(resumeRepository.saveAndFlush(any(Resume.class))).willAnswer(invocation -> invocation.getArgument(0));
         given(resumeRepository.findByApplicantAndResumeType(applicant, ResumeType.MASTER)).willReturn(Optional.of(master));
         given(educationRepository.findAllByResumeOrderByEducationIdAsc(master)).willReturn(List.of(original));
@@ -254,7 +270,7 @@ class ResumeServiceTest {
     @DisplayName("MASTER로 만들 때 마스터가 없으면 항목 없이 만들고 마스터를 생성하지 않는다")
     void createApplicationResume_MasterMissing_NoMasterCreated() {
         // given
-        given(applicantJobPostingService.requireOwnedPosting(APPLICANT_ID, POSTING_ID)).willReturn(posting);
+        given(applicantJobPostingService.requireOwnedPostingForDocumentEdit(APPLICANT_ID, POSTING_ID)).willReturn(posting);
         given(resumeRepository.saveAndFlush(any(Resume.class))).willAnswer(invocation -> invocation.getArgument(0));
         given(resumeRepository.findByApplicantAndResumeType(applicant, ResumeType.MASTER)).willReturn(Optional.empty());
 

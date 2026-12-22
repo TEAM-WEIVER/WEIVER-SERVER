@@ -33,7 +33,11 @@ import com.weiver.jobposting.service.ApplicantJobPostingService;
 import com.weiver.jobposting.service.InterviewReadinessService;
 import com.weiver.jobposting.service.PostingDocumentAnalysisRequestService;
 import com.weiver.jobposting.service.PostingDocumentSubmissionService;
+import com.weiver.jobposting.service.PostingAnalysisPublishHelper;
 import com.weiver.jobposting.service.PostingJdAnalysisService;
+import com.weiver.jobposting.service.PostingAnalysisAttemptService;
+import com.weiver.jobposting.service.PostingAnalysisRequestService;
+import com.weiver.jobposting.service.PostingEditLockService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -71,6 +75,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 @SpringBootTest(classes = ApplicantJobPostingHttpTest.HttpTestConfig.class,
@@ -105,7 +110,8 @@ class ApplicantJobPostingHttpTest {
     @ComponentScan(basePackages = "com.weiver.auth.controller", useDefaultFilters = false,
             includeFilters = @ComponentScan.Filter(type = FilterType.REGEX,
                     pattern = "com[.]weiver[.]auth[.]controller[.]CompanyAuthController"))
-    @Import({ApplicantJobPostingService.class, PostingJdAnalysisService.class, ApplicantProvider.class, CommittedInputs.class,
+    @Import({PostingAnalysisPublishHelper.class, ApplicantJobPostingService.class, PostingJdAnalysisService.class, ApplicantProvider.class, CommittedInputs.class,
+            PostingEditLockService.class, PostingAnalysisAttemptService.class,
             GlobalExceptionHandler.class, CookieProvider.class,
             JpaAuditingConfig.class, QueryDslConfig.class, SecurityConfig.class, CorsConfig.class,
             SwaggerConfig.class, CsrfCookieFilter.class, JwtAuthenticationFilter.class, JwtTokenProvider.class,
@@ -166,22 +172,26 @@ class ApplicantJobPostingHttpTest {
     /** 같은 패키지의 서류 분석 조회 컨트롤러 자리 채움. 조회 동작은 PostingDocumentAnalysisHttpTest가 검증한다. */
     @MockitoBean
     private InterviewReadinessService interviewReadiness;
+    /** 같은 패키지의 분석하기 컨트롤러 자리 채움. 동작은 PostingAnalysisRequestHttpTest가 검증한다. */
+    @MockitoBean
+    private PostingAnalysisRequestService analysisRequests;
 
 
     @Test
-    @DisplayName("커밋 후 JD 발행이 실패해도 등록한 공고의 201 응답과 요청 이력을 보존한다")
-    void preservesCreatedPostingOnSendFailure() {
+    @DisplayName("공고 등록은 JD 분석을 요청하지 않는다(#265: '분석하기'에서만 요청). 발행 0건, 요청 이력 없음")
+    void createDoesNotRequestJdAnalysis() {
         Applicant owner = applicants.save(Applicant.builder().email("jd-send@example.test").build());
         HttpHeaders headers = authHeaders(owner.getPublicId(), UserRole.APPLICANT);
-        doThrow(new AmqpException("전송 실패")).when(publisher).publish(any());
+        doThrow(new AmqpException("전송 실패")).when(publisher).publish(any(), any());
 
         String id = createdId(post(headers, """
                 {"companyName":"회사","positionName":"개발","description":"공고"}
                 """));
 
-        verify(publisher).publish(any());
+        verify(publisher, never()).publish(any(), any());
+        assertThat(inputs.forPosting(id)).isEmpty();
         assertThat(get(headers, POSTINGS + "/" + id + "/jd-analysis").getBody()
-                .at("/data/status").asText()).isEqualTo("REQUESTED");
+                .at("/data/status").asText()).isEqualTo("NOT_REQUESTED");
     }
 
     @Test
@@ -333,9 +343,9 @@ class ApplicantJobPostingHttpTest {
                 .extracting(InterviewSession::getInterviewSessionId).containsExactly(session.getInterviewSessionId());
         assertThat(reports.findAllByInterviewSession_JobPosting(changed))
                 .extracting(DetailAnalysisReport::getReportId).containsExactly(report.getReportId());
-        assertThat(inputs.forPosting(id)).containsExactly(
-                new PostingJdInput(posting.getJobPostingId(), id, owner.getApplicantId(), 1, "회사 A", "백엔드", "본문"),
-                new PostingJdInput(posting.getJobPostingId(), id, owner.getApplicantId(), 2, "회사 B", "데이터", "새 본문"));
+        // #265: 등록·수정은 분석 입력을 전달하지 않는다.
+        assertThat(inputs.forPosting(id)).isEmpty();
+        verify(publisher, never()).publish(any(), any());
     }
 
     @Test
@@ -361,7 +371,7 @@ class ApplicantJobPostingHttpTest {
         assertError(patch(authHeaders(UUID.randomUUID().toString(), UserRole.COMPANY), id, body),
                 HttpStatus.FORBIDDEN, "FORBIDDEN");
         assertError(patch(auth, id, "{\"description\":123}"), HttpStatus.BAD_REQUEST, "VALIDATION_FAILED");
-        assertThat(inputs.forPosting(id)).hasSize(1);
+        assertThat(inputs.forPosting(id)).isEmpty();
         assertThat(postings.requireOwnedPosting(owner.getPublicId(), id).getJdVersion()).isOne();
     }
 
@@ -379,7 +389,7 @@ class ApplicantJobPostingHttpTest {
         ApplicantJobPosting result = postings.requireOwnedPosting(owner.getPublicId(), id);
         assertThat(result.getJdVersion()).isOne();
         assertThat(result.getPositionName()).isEqualTo("백엔드");
-        assertThat(inputs.forPosting(id)).hasSize(1);
+        assertThat(inputs.forPosting(id)).isEmpty();
     }
 
     @Test
@@ -413,7 +423,7 @@ class ApplicantJobPostingHttpTest {
         assertThat(result.getDescription()).isEqualTo("변경");
         assertThat(result.getNote()).isEqualTo("메모");
         assertThat(result.getJdVersion()).isEqualTo(3);
-        assertThat(inputs.forPosting(id)).extracting(PostingJdInput::jdVersion).containsExactlyInAnyOrder(1, 2, 3);
+        assertThat(inputs.forPosting(id)).isEmpty();
     }
 
     @Test
@@ -427,7 +437,7 @@ class ApplicantJobPostingHttpTest {
             assertError(patch(auth, id, body), HttpStatus.BAD_REQUEST, "VALIDATION_FAILED");
         }
         assertThat(postings.requireOwnedPosting(owner.getPublicId(), id).getJdVersion()).isOne();
-        assertThat(inputs.forPosting(id)).hasSize(1);
+        assertThat(inputs.forPosting(id)).isEmpty();
     }
 
     @Test

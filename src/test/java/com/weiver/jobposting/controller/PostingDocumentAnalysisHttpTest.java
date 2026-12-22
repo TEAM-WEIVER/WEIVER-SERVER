@@ -47,6 +47,9 @@ import com.weiver.jobposting.event.handler.PostingDocumentAnalysisCompletedHandl
 import com.weiver.jobposting.event.handler.PostingJdAnalysisCompletedHandler;
 import com.weiver.jobposting.repository.ApplicantJobPostingRepository;
 import com.weiver.jobposting.repository.PostingDocumentSubmissionRepository;
+import com.weiver.jobposting.service.PostingAnalysisAttemptService;
+import com.weiver.jobposting.service.PostingEditLockService;
+import com.weiver.jobposting.service.PostingAnalysisRequestService;
 import com.weiver.jobposting.service.ApplicantJobPostingService;
 import com.weiver.jobposting.service.InterviewReadiness;
 import com.weiver.jobposting.service.InterviewReadinessService;
@@ -54,6 +57,7 @@ import com.weiver.jobposting.service.PostingDocumentAnalysisRequestService;
 import com.weiver.jobposting.service.PostingDocumentAnalysisResultService;
 import com.weiver.jobposting.service.PostingDocumentSnapshotService;
 import com.weiver.jobposting.service.PostingDocumentSubmissionService;
+import com.weiver.jobposting.service.PostingAnalysisPublishHelper;
 import com.weiver.jobposting.service.PostingJdAnalysisService;
 import com.weiver.portfolio.controller.ApplicationPortfolioController;
 import com.weiver.portfolio.service.ApplicationPortfolioService;
@@ -158,8 +162,9 @@ class PostingDocumentAnalysisHttpTest {
     @EntityScan("com.weiver")
     @EnableJpaRepositories("com.weiver")
     @EnableConfigurationProperties(RabbitMqProperties.class)
-    @Import({ApplicantJobPostingController.class, ApplicantJobPostingService.class, ApplicantProvider.class,
+    @Import({PostingAnalysisPublishHelper.class, ApplicantJobPostingController.class, ApplicantJobPostingService.class, PostingEditLockService.class, PostingAnalysisAttemptService.class, ApplicantProvider.class,
             PostingDocumentSubmissionController.class, PostingDocumentSubmissionService.class,
+            PostingAnalysisRequestController.class, PostingAnalysisRequestService.class,
             PostingDocumentSnapshotService.class, PostingDocumentAnalysisRequestService.class,
             PostingJdAnalysisService.class, PostingJdAnalysisCompletedHandler.class,
             PostingDocumentAnalysisController.class, InterviewReadinessService.class,
@@ -247,20 +252,22 @@ class PostingDocumentAnalysisHttpTest {
     // ===================== a) 전체 흐름 =====================
 
     @Test
-    @DisplayName("a. 등록→JD 요청·완료→서류 제출→서류 분석 요청·완료까지 단계마다 조회 상태가 바뀌고 마지막에 면접 가능하다")
+    @DisplayName("a. 등록→서류 작성→분석하기→JD 완료→서류 분석 자동 연결·완료까지 단계마다 조회 상태가 바뀌고 마지막에 면접 가능하다")
     void fullFlow() {
         Owner owner = owner();
         String posting = createPosting(owner.auth(), "회사 A");
 
-        // #265 전에는 등록이 JD 분석을 자동 요청하므로 요청 행이 있어 JD 분석 중이다.
+        // #265: 등록은 JD 분석을 요청하지 않는다.
+        assertState(state(owner, posting), "NOT_STARTED", false, "ANALYSIS_NOT_STARTED", false);
+
+        writeDocuments(owner, posting, "a.pdf");
+        assertThat(accepted(submit(owner.auth(), posting)).path("analysisStatus").asText()).isEqualTo("NOT_REQUESTED");
+        assertState(state(owner, posting), "NOT_STARTED", false, "ANALYSIS_NOT_STARTED", false);
+        assertThat(accepted(analyze(owner.auth(), posting)).path("requestedStage").asText()).isEqualTo("JD");
         assertState(state(owner, posting), "JD_ANALYZING", false, "ANALYSIS_IN_PROGRESS", false);
 
         replyJdSuccess(jdRequest(posting, 1), owner, posting, "OK");
         awaitJdStatus(owner, posting, "OK");
-        assertState(state(owner, posting), "NOT_STARTED", false, "ANALYSIS_NOT_STARTED", false);
-
-        writeDocuments(owner, posting, "a.pdf");
-        assertThat(accepted(submit(owner.auth(), posting)).path("analysisStatus").asText()).isEqualTo("REQUESTED");
         JsonNode request = documentRequest(posting, 1, 1);
         assertThat(request.path("event_id").asText()).isNotBlank();
         assertState(state(owner, posting), "DOCUMENT_ANALYZING", false, "ANALYSIS_IN_PROGRESS", false);
@@ -277,11 +284,14 @@ class PostingDocumentAnalysisHttpTest {
     // ===================== b) 상태별 =====================
 
     @Test
-    @DisplayName("b. JD 분석 전에 제출하면 JD_ANALYZING·ANALYSIS_IN_PROGRESS다")
+    @DisplayName("b. 제출만 하면 NOT_STARTED이고, 분석하기 뒤 JD 회신 전이면 JD_ANALYZING·ANALYSIS_IN_PROGRESS다")
     void waitsForJd() {
         Owner owner = owner();
         String posting = completePosting(owner, "a.pdf");
         accepted(submit(owner.auth(), posting));
+        assertState(state(owner, posting), "NOT_STARTED", false, "ANALYSIS_NOT_STARTED", false);
+
+        accepted(analyze(owner.auth(), posting));
 
         assertState(state(owner, posting), "JD_ANALYZING", false, "ANALYSIS_IN_PROGRESS", false);
     }
@@ -291,7 +301,7 @@ class PostingDocumentAnalysisHttpTest {
     void jdFailure() {
         Owner owner = owner();
         String posting = completePosting(owner, "a.pdf");
-        accepted(submit(owner.auth(), posting));
+        accepted(analyze(owner.auth(), posting));
 
         replyJd(jdRequest(posting, 1), owner, posting, Map.of("outcome", "FAILED",
                 "error", Map.of("stage", "FETCH", "code", "TIMEOUT")));
@@ -374,83 +384,73 @@ class PostingDocumentAnalysisHttpTest {
     // ===================== c) 공고 수정 =====================
 
     @Test
-    @DisplayName("c. 성공 뒤 공고를 고쳐도 COMPLETED·면접 가능을 유지하고, 새 JD 버전으로 생긴 서류 요청의 회신은 무시돼 최초 결과가 그대로다")
+    @DisplayName("c. 성공 뒤 공고 수정은 409 POSTING_JD_LOCKED로 거절돼 JD 버전·새 요청 없이 COMPLETED·면접 가능과 최초 결과가 그대로다")
     void postingChangeKeepsFirstSuccess() {
         Owner owner = owner();
         String posting = succeededPosting(owner);
         Long firstId = readinessService.evaluate(owner.publicId(), posting).documentAnalysisId();
 
-        assertThat(patchPosting(owner.auth(), posting, "{\"description\":\"바뀐 공고 본문\"}").getStatusCode())
-                .isEqualTo(HttpStatus.OK);
-        assertState(state(owner, posting), "COMPLETED", true, null, false);
+        assertError(patchPosting(owner.auth(), posting, "{\"description\":\"바뀐 공고 본문\"}"),
+                HttpStatus.CONFLICT, "POSTING_JD_LOCKED");
+        assertError(analyze(owner.auth(), posting), HttpStatus.CONFLICT, "POSTING_ANALYSIS_ALREADY_COMPLETED");
 
-        replyJdSuccess(jdRequest(posting, 2), owner, posting, "OK");
-        JsonNode request = documentRequest(posting, 2, 1);
+        assertThat(currentJdVersion(posting)).isEqualTo(1);
+        expectRequests(posting, JD_REQUESTED, 1);
+        expectRequests(posting, DOCUMENT_REQUESTED, 1);
         assertState(state(owner, posting), "COMPLETED", true, null, false);
-
-        Map<String, Object> late = new HashMap<>(success());
-        late.put("job", "기획");
-        replyDocument(request, owner, posting, late);
-        awaitRepliesProcessed();
-
-        assertState(state(owner, posting), "COMPLETED", true, null, false);
-        assertThat(documentRow(posting, 2, 1)).containsEntry("status", "REQUESTED").containsEntry("job", null);
         assertFirstSuccessKept(owner, posting, firstId);
     }
 
     // ===================== d) 서류 수정 =====================
 
     @Test
-    @DisplayName("d. 성공 뒤 이력서 항목을 추가·수정·삭제하고 재제출해도 COMPLETED·면접 가능과 최초 결과가 유지된다")
+    @DisplayName("d. 성공 뒤 이력서 항목 추가·수정·삭제와 재제출은 409 POSTING_DOCUMENTS_LOCKED이고 COMPLETED·면접 가능과 최초 결과가 유지된다")
     void resumeItemChanges() {
         Owner owner = owner();
         String posting = succeededPosting(owner);
         Long firstId = readinessService.evaluate(owner.publicId(), posting).documentAnalysisId();
+        long certificateId = exchange(owner.auth(), HttpMethod.GET, POSTINGS + "/" + posting + "/resume", null)
+                .getBody().at("/data/certificates/0/certificateId").asLong();
 
-        JsonNode added = addCertificate(owner.auth(), posting, "SQLD").getBody();
-        long certificateId = added.at("/data/certificateId").asLong();
-        assertKeepsFirstSuccessAfterResubmit(owner, posting, 2, firstId);
-
-        assertThat(exchange(owner.auth(), HttpMethod.PATCH, POSTINGS + "/" + posting + "/resume/certificates/" + certificateId,
-                "{\"certificateName\":\"SQLP\",\"acquisitionDate\":\"2024-06-01\"}").getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertKeepsFirstSuccessAfterResubmit(owner, posting, 3, firstId);
-
-        assertThat(exchange(owner.auth(), HttpMethod.DELETE, POSTINGS + "/" + posting + "/resume/certificates/" + certificateId,
-                null).getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertKeepsFirstSuccessAfterResubmit(owner, posting, 4, firstId);
+        assertError(addCertificate(owner.auth(), posting, "SQLD"), HttpStatus.CONFLICT, "POSTING_DOCUMENTS_LOCKED");
+        assertError(exchange(owner.auth(), HttpMethod.PATCH, POSTINGS + "/" + posting + "/resume/certificates/" + certificateId,
+                "{\"certificateName\":\"SQLP\",\"acquisitionDate\":\"2024-06-01\"}"),
+                HttpStatus.CONFLICT, "POSTING_DOCUMENTS_LOCKED");
+        assertError(exchange(owner.auth(), HttpMethod.DELETE, POSTINGS + "/" + posting + "/resume/certificates/" + certificateId,
+                null), HttpStatus.CONFLICT, "POSTING_DOCUMENTS_LOCKED");
+        assertDocumentsLocked(owner, posting, firstId);
     }
 
     @Test
-    @DisplayName("d. 성공 뒤 자기소개서 초안·최종본을 고쳐도 COMPLETED·면접 가능과 최초 결과가 유지된다")
+    @DisplayName("d. 성공 뒤 자기소개서 임시·최종 저장은 409 POSTING_DOCUMENTS_LOCKED이고 COMPLETED·면접 가능과 최초 결과가 유지된다")
     void essayChanges() {
         Owner owner = owner();
         String posting = succeededPosting(owner);
         Long firstId = readinessService.evaluate(owner.publicId(), posting).documentAnalysisId();
 
-        assertThat(put(owner.auth(), posting + "/essay/draft",
-                "{\"items\":[{\"question\":\"지원 동기\",\"answer\":\"초안만 수정\"}]}").getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertState(state(owner, posting), "COMPLETED", true, null, false);
-
-        saveFinalEssay(owner.auth(), posting, "수정한 최종 답변");
-        assertKeepsFirstSuccessAfterResubmit(owner, posting, 2, firstId);
+        assertError(put(owner.auth(), posting + "/essay/draft",
+                "{\"items\":[{\"question\":\"지원 동기\",\"answer\":\"초안만 수정\"}]}"),
+                HttpStatus.CONFLICT, "POSTING_DOCUMENTS_LOCKED");
+        assertError(put(owner.auth(), posting + "/essay",
+                "{\"items\":[{\"question\":\"지원 동기\",\"answer\":\"수정한 최종 답변\"}]}"),
+                HttpStatus.CONFLICT, "POSTING_DOCUMENTS_LOCKED");
+        assertDocumentsLocked(owner, posting, firstId);
     }
 
     @Test
-    @DisplayName("d. 성공 뒤 포트폴리오를 교체·삭제해도 COMPLETED·면접 가능과 최초 결과가 유지된다(삭제 후 재제출은 #211대로 409)")
+    @DisplayName("d. 성공 뒤 포트폴리오 교체·삭제는 409 POSTING_DOCUMENTS_LOCKED이고 올린 새 PDF는 지우며 최초 결과가 유지된다")
     void portfolioChanges() {
         Owner owner = owner();
         String posting = succeededPosting(owner);
         Long firstId = readinessService.evaluate(owner.publicId(), posting).documentAnalysisId();
 
-        assertThat(writePortfolio(owner.auth(), HttpMethod.PATCH, posting, null, "b.pdf").getStatusCode())
-                .isEqualTo(HttpStatus.OK);
-        assertKeepsFirstSuccessAfterResubmit(owner, posting, 2, firstId);
-
-        assertThat(exchange(owner.auth(), HttpMethod.DELETE, POSTINGS + "/" + posting + "/portfolio", null)
-                .getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertState(state(owner, posting), "COMPLETED", true, null, false);
-        assertThat(submit(owner.auth(), posting).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
-        assertFirstSuccessKept(owner, posting, firstId);
+        assertError(writePortfolio(owner.auth(), HttpMethod.PATCH, posting, null, "b.pdf"),
+                HttpStatus.CONFLICT, "POSTING_DOCUMENTS_LOCKED");
+        assertThat(files).doesNotContainValue("b.pdf").containsValue("a.pdf");
+        assertError(exchange(owner.auth(), HttpMethod.DELETE, POSTINGS + "/" + posting + "/portfolio", null),
+                HttpStatus.CONFLICT, "POSTING_DOCUMENTS_LOCKED");
+        assertThat(files).containsValue("a.pdf");
+        assertDocumentsLocked(owner, posting, firstId);
     }
 
     // ===================== e) 같은 내용 =====================
@@ -461,7 +461,10 @@ class PostingDocumentAnalysisHttpTest {
         Owner owner = owner();
         String posting = succeededPosting(owner);
 
-        saveFinalEssay(owner.auth(), posting, "최종 답변");
+        // #265: 같은 내용이라도 서류 분석이 끝난 공고의 서류 쓰기는 거절한다.
+        assertError(put(owner.auth(), posting + "/essay",
+                "{\"items\":[{\"question\":\"지원 동기\",\"answer\":\"최종 답변\"}]}"),
+                HttpStatus.CONFLICT, "POSTING_DOCUMENTS_LOCKED");
         for (int i = 0; i < 3; i++) {
             assertState(state(owner, posting), "COMPLETED", true, null, false);
         }
@@ -475,7 +478,7 @@ class PostingDocumentAnalysisHttpTest {
             assertThat(locked.documentAnalysisId()).isNotNull();
             assertThat(readinessService.evaluate(owner.publicId(), posting)).isEqualTo(locked);
         }
-        assertThat(accepted(submit(owner.auth(), posting)).path("changed").asBoolean()).isFalse();
+        assertError(submit(owner.auth(), posting), HttpStatus.CONFLICT, "POSTING_DOCUMENTS_LOCKED");
         assertState(state(owner, posting), "COMPLETED", true, null, false);
     }
 
@@ -539,7 +542,7 @@ class PostingDocumentAnalysisHttpTest {
     // ===================== h) 보존 =====================
 
     @Test
-    @DisplayName("h. 재제출·늦은 완료 이벤트·공고 수정 뒤에도 이전 제출본, 진행 중 면접 세션, 완료 리포트, 최초 결과가 그대로다")
+    @DisplayName("h. 거절된 재제출·공고 수정·재분석과 늦은 중복 완료 이벤트 뒤에도 제출본, 진행 중 면접 세션, 완료 리포트, 최초 결과가 그대로다")
     void preservesExistingRecords() {
         Owner owner = owner();
         String posting = succeededPosting(owner);
@@ -549,18 +552,23 @@ class PostingDocumentAnalysisHttpTest {
         String firstHash = first.getContentHash();
         Seeded seeded = seedInterviewRecords(owner, posting);
 
-        saveFinalEssay(owner.auth(), posting, "수정한 최종 답변");
-        assertThat(accepted(submit(owner.auth(), posting)).path("submissionVersion").asInt()).isEqualTo(2);
-        replyDocument(documentRequest(posting, 1, 2), owner, posting, success());
+        assertError(put(owner.auth(), posting + "/essay",
+                "{\"items\":[{\"question\":\"지원 동기\",\"answer\":\"수정한 최종 답변\"}]}"),
+                HttpStatus.CONFLICT, "POSTING_DOCUMENTS_LOCKED");
+        assertError(submit(owner.auth(), posting), HttpStatus.CONFLICT, "POSTING_DOCUMENTS_LOCKED");
+        Map<String, Object> late = new HashMap<>(success());
+        late.put("job", "기획");
+        replyDocument(documentRequest(posting, 1, 1), owner, posting, late);
         awaitRepliesProcessed();
-        assertThat(patchPosting(owner.auth(), posting, "{\"description\":\"바뀐 공고 본문\"}").getStatusCode())
-                .isEqualTo(HttpStatus.OK);
-        replyJdSuccess(jdRequest(posting, 2), owner, posting, "OK");
-        replyDocument(documentRequest(posting, 2, 2), owner, posting, success());
-        awaitRepliesProcessed();
+        assertError(patchPosting(owner.auth(), posting, "{\"description\":\"바뀐 공고 본문\"}"),
+                HttpStatus.CONFLICT, "POSTING_JD_LOCKED");
+        assertError(analyze(owner.auth(), posting), HttpStatus.CONFLICT, "POSTING_ANALYSIS_ALREADY_COMPLETED");
+        expectRequests(posting, JD_REQUESTED, 1);
+        expectRequests(posting, DOCUMENT_REQUESTED, 1);
 
         assertState(state(owner, posting), "COMPLETED", true, null, false);
         assertFirstSuccessKept(owner, posting, firstId);
+        assertThat(submissionsOf(posting)).hasSize(1);
         PostingDocumentSubmission keptFirst = submissionsOf(posting).get(0);
         assertThat(keptFirst.getSubmissionVersion()).isEqualTo(1);
         assertThat(keptFirst.getSnapshot()).isEqualTo(firstSnapshot);
@@ -583,13 +591,16 @@ class PostingDocumentAnalysisHttpTest {
     void readHasNoSideEffects() {
         Owner owner = owner();
         String posting = completePosting(owner, "a.pdf");
-        expectRequests(posting, JD_REQUESTED, 1);
+        expectRequests(posting, JD_REQUESTED, 0);
         for (int i = 0; i < 3; i++) {
-            assertState(state(owner, posting), "JD_ANALYZING", false, "ANALYSIS_IN_PROGRESS", false);
+            assertState(state(owner, posting), "NOT_STARTED", false, "ANALYSIS_NOT_STARTED", false);
         }
         assertThat(submissionsOf(posting)).isEmpty();
 
-        accepted(submit(owner.auth(), posting));
+        accepted(analyze(owner.auth(), posting));
+        for (int i = 0; i < 3; i++) {
+            assertState(state(owner, posting), "JD_ANALYZING", false, "ANALYSIS_IN_PROGRESS", false);
+        }
         replyJdSuccess(jdRequest(posting, 1), owner, posting, "OK");
         documentRequest(posting, 1, 1);
         for (int i = 0; i < 3; i++) {
@@ -605,23 +616,16 @@ class PostingDocumentAnalysisHttpTest {
     // ===================== 판정 보조 =====================
 
     /**
-     * 서류를 바꾼 뒤에도 COMPLETED·면접 가능이고, 재제출하면 새 버전 서류 요청이 생기지만 그 회신은 무시돼
-     * 새 행은 REQUESTED로 남고 최초 결과가 그대로다.
+     * 서류 쓰기가 거절된 뒤에도 COMPLETED·면접 가능이고, 재제출도 409 POSTING_DOCUMENTS_LOCKED라 새 제출본과 서류 요청이
+     * 생기지 않으며 최초 결과가 그대로다(#265 편집 잠금).
      */
-    private void assertKeepsFirstSuccessAfterResubmit(Owner owner, String posting, int nextVersion, Long firstId) {
+    private void assertDocumentsLocked(Owner owner, String posting, Long firstId) {
         assertState(state(owner, posting), "COMPLETED", true, null, false);
-
-        JsonNode submitted = accepted(submit(owner.auth(), posting));
-        assertThat(submitted.path("submissionVersion").asInt()).isEqualTo(nextVersion);
-        JsonNode request = documentRequest(posting, 1, nextVersion);
+        assertError(submit(owner.auth(), posting), HttpStatus.CONFLICT, "POSTING_DOCUMENTS_LOCKED");
+        assertThat(submissionsOf(posting)).hasSize(1);
+        expectRequests(posting, DOCUMENT_REQUESTED, 1);
+        assertThat(analysisCount(posting)).isEqualTo(1);
         assertState(state(owner, posting), "COMPLETED", true, null, false);
-
-        Map<String, Object> late = new HashMap<>(success());
-        late.put("job", "기획");
-        replyDocument(request, owner, posting, late);
-        awaitRepliesProcessed();
-        assertState(state(owner, posting), "COMPLETED", true, null, false);
-        assertThat(documentRow(posting, 1, nextVersion)).containsEntry("status", "REQUESTED").containsEntry("job", null);
         assertFirstSuccessKept(owner, posting, firstId);
     }
 
@@ -714,12 +718,12 @@ class PostingDocumentAnalysisHttpTest {
 
     // ===================== 준비된 공고 =====================
 
-    /** 서류를 모두 갖추고 JD 성공 뒤 제출해 (1,1) 서류 분석을 요청한 공고. */
+    /** 서류를 모두 갖추고 분석하기로 JD를 요청한 뒤 JD 성공으로 (1,1) 서류 분석이 자동 요청된 공고. */
     private String analyzingPosting(Owner owner, String jdStatus) {
         String posting = completePosting(owner, "a.pdf");
+        accepted(analyze(owner.auth(), posting));
         replyJdSuccess(jdRequest(posting, 1), owner, posting, jdStatus);
         awaitJdStatus(owner, posting, jdStatus);
-        accepted(submit(owner.auth(), posting));
         return posting;
     }
 
@@ -939,6 +943,11 @@ class PostingDocumentAnalysisHttpTest {
     private ResponseEntity<JsonNode> submit(HttpHeaders auth, String posting) {
         return http.exchange(POSTINGS + "/" + posting + "/documents/submit", HttpMethod.POST,
                 new HttpEntity<>(auth), JsonNode.class);
+    }
+
+    private ResponseEntity<JsonNode> analyze(HttpHeaders auth, String posting) {
+        return http.exchange(POSTINGS + "/" + posting + "/analysis", HttpMethod.POST, new HttpEntity<>(auth),
+                JsonNode.class);
     }
 
     private ResponseEntity<JsonNode> patchPosting(HttpHeaders auth, String posting, String body) {

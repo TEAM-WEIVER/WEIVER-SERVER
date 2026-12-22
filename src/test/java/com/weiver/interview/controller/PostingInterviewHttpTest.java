@@ -31,6 +31,8 @@ import com.weiver.interview.type.InterviewSessionStatus;
 import com.weiver.jobposting.controller.ApplicantJobPostingController;
 import com.weiver.jobposting.domain.ApplicantJobPosting;
 import com.weiver.jobposting.repository.ApplicantJobPostingRepository;
+import com.weiver.jobposting.service.PostingAnalysisAttemptService;
+import com.weiver.jobposting.service.PostingEditLockService;
 import com.weiver.jobposting.service.ApplicantJobPostingService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -91,7 +93,7 @@ class PostingInterviewHttpTest {
     @EntityScan("com.weiver")
     @EnableJpaRepositories("com.weiver")
     @Import({PostingInterviewController.class, InterviewController.class, InterviewHistoryService.class,
-            ApplicantJobPostingController.class, ApplicantJobPostingService.class, ApplicantProvider.class,
+            ApplicantJobPostingController.class, ApplicantJobPostingService.class, PostingEditLockService.class, PostingAnalysisAttemptService.class, ApplicantProvider.class,
             GlobalExceptionHandler.class, CookieProvider.class,
             JpaAuditingConfig.class, QueryDslConfig.class, SecurityConfig.class, CorsConfig.class,
             SwaggerConfig.class, CsrfCookieFilter.class, JwtAuthenticationFilter.class, JwtTokenProvider.class,

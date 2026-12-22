@@ -127,10 +127,12 @@ public class ApplicationPortfolioService {
         return postingService.requireOwnedPosting(applicantPublicId, postingPublicId).getJobPostingId();
     }
 
+    /**
+     * 쓰기 트랜잭션 안에서 공고 행을 잠그고 분석 진행 중·서류 분석 완료면 거부한다. 거부로 롤백되면 이미 올린 새 객체는
+     * {@link #write}가 지운다.
+     */
     private ApplicantJobPosting lockOwnedPosting(String applicantPublicId, String postingPublicId) {
-        Long postingId = requirePosting(applicantPublicId, postingPublicId);
-        return repository.lockPosting(postingId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.JOB_POSTING_NOT_FOUND));
+        return postingService.requireOwnedPostingForDocumentEdit(applicantPublicId, postingPublicId);
     }
 
     /**

@@ -6,8 +6,9 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.weiver.global.event.dto.EventEnvelope;
 import com.weiver.global.event.dto.EventType;
 import com.weiver.global.event.exception.NonRetryableEventException;
-import com.weiver.global.event.publisher.DomainEventPublisher;
 import com.weiver.jobposting.domain.ApplicantJobPosting;
+import com.weiver.jobposting.domain.PostingAnalysisAttempt;
+import com.weiver.jobposting.domain.PostingDocumentSubmission;
 import com.weiver.jobposting.domain.PostingJdAnalysis;
 import com.weiver.jobposting.event.handler.PostingJdAnalysisCompletedHandler;
 import com.weiver.jobposting.repository.ApplicantJobPostingRepository;
@@ -18,7 +19,10 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
 import java.time.OffsetDateTime;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -26,6 +30,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.then;
 import static org.mockito.BDDMockito.willThrow;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -37,8 +42,10 @@ class PostingJdAnalysisServiceTest {
     private final PostingJdAnalysisRepository analyses = mock(PostingJdAnalysisRepository.class);
     private final ApplicantJobPostingService owner = mock(ApplicantJobPostingService.class);
     private final PostingDocumentAnalysisRequestService documentRequests = mock(PostingDocumentAnalysisRequestService.class);
+    private final PostingAnalysisAttemptRepository attempts = mock(PostingAnalysisAttemptRepository.class);
     private final PostingJdAnalysisService service = new PostingJdAnalysisService(
-            postings, analyses, mock(DomainEventPublisher.class), owner, documentRequests, mock(PostingAnalysisAttemptRepository.class));
+            postings, analyses, mock(PostingAnalysisPublishHelper.class), owner, documentRequests, attempts,
+            mock(PostingAnalysisAttemptService.class));
     private final PostingJdAnalysisCompletedHandler handler = new PostingJdAnalysisCompletedHandler(mapper, service);
     private final ApplicantJobPosting posting = ApplicantJobPosting.builder()
             .jobPostingId(10L).publicId("p").jdVersion(2).build();
@@ -91,11 +98,12 @@ class PostingJdAnalysisServiceTest {
     }
 
     @Test
-    @DisplayName("현재 요청의 성공을 저장할 때만 같은 공고 잠금 안에서 서류 분석 준비 검사를 한 번 부른다")
+    @DisplayName("'분석하기'로 제출본을 고정한 현재 요청의 성공을 저장할 때만 그 제출본으로 서류 분석 요청을 한 번 잇는다")
     void checksDocumentReadinessOnlyAfterCurrentSuccess() throws Exception {
         var row = new PostingJdAnalysis(posting, 2, "current", OffsetDateTime.now());
         given(postings.findForAnalysisUpdate("p", 1L)).willReturn(Optional.of(posting));
         given(analyses.findByPosting_JobPostingIdAndJdVersion(10L, 2)).willReturn(Optional.of(row));
+        given(attempts.findByEventId("current")).willReturn(Optional.of(PostingAnalysisAttempt.first(row, submission(3))));
 
         handler.handle(success("p", 1, "current"));
         handler.handle(success("p", 2, "old"));
@@ -103,14 +111,28 @@ class PostingJdAnalysisServiceTest {
 
         handler.handle(success("p", 2, "current"));
         handler.handle(success("p", 2, "current"));
-        then(documentRequests).should(times(1)).requestIfReady(posting);
+        then(documentRequests).should(times(1)).requestIfReady(posting, 3);
+        then(documentRequests).should(never()).requestIfReady(posting);
 
         var failedRow = new PostingJdAnalysis(posting, 2, "failed", OffsetDateTime.now());
         given(analyses.findByPosting_JobPostingIdAndJdVersion(10L, 2)).willReturn(Optional.of(failedRow));
         handler.handle(EventEnvelope.result(handler.support(), mapper.readTree("""
                 {"applicant_id":1,"posting_public_id":"p","outcome":"FAILED","error":{"stage":"JD","code":"INVALID"}}
                 """), "reply", "failed"));
-        then(documentRequests).should(times(1)).requestIfReady(posting);
+        then(documentRequests).should(times(1)).requestIfReady(posting, 3);
+    }
+
+    @Test
+    @DisplayName("제출본이 없는 JD 시도(버튼 도입 전 자동 요청)가 성공하면 서류 분석을 요청하지 않는다")
+    void doesNotRequestDocumentWithoutPinnedSubmission() {
+        var row = new PostingJdAnalysis(posting, 2, "current", OffsetDateTime.now());
+        given(postings.findForAnalysisUpdate("p", 1L)).willReturn(Optional.of(posting));
+        given(analyses.findByPosting_JobPostingIdAndJdVersion(10L, 2)).willReturn(Optional.of(row));
+
+        handler.handle(success("p", 2, "current"));
+
+        assertThat(row.getStatus()).isEqualTo(PostingJdAnalysis.Status.SUCCEEDED);
+        then(documentRequests).shouldHaveNoInteractions();
     }
 
     @Test
@@ -119,7 +141,8 @@ class PostingJdAnalysisServiceTest {
         var row = new PostingJdAnalysis(posting, 2, "current", OffsetDateTime.now());
         given(postings.findForAnalysisUpdate("p", 1L)).willReturn(Optional.of(posting));
         given(analyses.findByPosting_JobPostingIdAndJdVersion(10L, 2)).willReturn(Optional.of(row));
-        willThrow(new IllegalArgumentException("snapshot")).given(documentRequests).requestIfReady(posting);
+        given(attempts.findByEventId("current")).willReturn(Optional.of(PostingAnalysisAttempt.first(row, submission(1))));
+        willThrow(new IllegalArgumentException("snapshot")).given(documentRequests).requestIfReady(posting, 1);
 
         assertThatThrownBy(() -> handler.handle(success("p", 2, "current")))
                 .isInstanceOf(IllegalArgumentException.class);
@@ -171,6 +194,48 @@ class PostingJdAnalysisServiceTest {
                 .hasMessageNotContaining("공고원문")
                 .hasNoCause();
         verifyNoInteractions(postings, analyses);
+    }
+
+    @ParameterizedTest(name = "재시도 결과 제출 버전={0}")
+    @ValueSource(ints = {0, 2})
+    @DisplayName("JD 재시도 대상이 없거나 다시 연 시도의 제출본이 확정 제출본과 다르면 빈 값이고 커밋 후 발행을 등록하지 않는다")
+    void retryWithoutMatchingAttemptRegistersNoPublication(int attemptSubmissionVersion) {
+        // given
+        PostingAnalysisPublishHelper publisher = mock(PostingAnalysisPublishHelper.class);
+        PostingAnalysisAttemptService attemptService = mock(PostingAnalysisAttemptService.class);
+        var retrying = new PostingJdAnalysisService(postings, analyses, publisher, owner, documentRequests, attempts,
+                attemptService);
+        var locked = ApplicantJobPosting.builder().jobPostingId(10L).publicId("p").jdVersion(2)
+                .applicant(com.weiver.applicant.domain.Applicant.builder().applicantId(1L).build())
+                .companyName("회사").positionName("백엔드").description("본문").build();
+        PostingDocumentSubmission confirmed = mock(PostingDocumentSubmission.class);
+        given(confirmed.getSubmissionVersion()).willReturn(3);
+        Optional<PostingAnalysisAttempt> reopened = Optional.empty();
+        if (attemptSubmissionVersion != 0) {
+            PostingAnalysisAttempt other = mock(PostingAnalysisAttempt.class);
+            given(other.getSubmissionVersion()).willReturn(attemptSubmissionVersion);
+            reopened = Optional.of(other);
+        }
+        given(attemptService.retryFailed(org.mockito.ArgumentMatchers.eq("p"), org.mockito.ArgumentMatchers.eq(1L),
+                org.mockito.ArgumentMatchers.eq(PostingAnalysisAttempt.Stage.JD), org.mockito.ArgumentMatchers.anyString(),
+                org.mockito.ArgumentMatchers.any())).willReturn(reopened);
+
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            // when
+            var result = retrying.retry(locked, confirmed);
+
+            // then
+            assertThat(result).isEmpty();
+            assertThat(TransactionSynchronizationManager.getSynchronizations()).isEmpty();
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+        then(publisher).shouldHaveNoInteractions();
+    }
+
+    private PostingDocumentSubmission submission(int version) {
+        return PostingDocumentSubmission.submit(posting, version, Map.of(), "hash", null, OffsetDateTime.now());
     }
 
     private EventEnvelope<JsonNode> success(String postingId, int version, String correlation) {
