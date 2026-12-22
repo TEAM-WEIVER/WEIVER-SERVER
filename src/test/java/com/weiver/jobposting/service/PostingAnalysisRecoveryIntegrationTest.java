@@ -1469,4 +1469,50 @@ class PostingAnalysisRecoveryIntegrationTest {
         assertThat(reconciliationService.failConfirmedLostAttempt(id, null, OffsetDateTime.now()).outcome())
                 .isEqualTo(ReconciliationOutcome.CONFIRMED_LOST_FAILED);
     }
+
+    @Autowired
+    private jakarta.persistence.EntityManagerFactory entityManagerFactory;
+
+    @Test
+    void delayedScanCommitsEachPostingBeforeWaitingOnNextLock() throws Exception {
+        var first = newPosting(newApplicant());
+        var second = newPosting(newApplicant());
+        String firstId = UUID.randomUUID().toString();
+        String secondId = UUID.randomUUID().toString();
+        var at = OffsetDateTime.now().minusMinutes(20);
+        jdAnalyses.save(new PostingJdAnalysis(first, 1, firstId, at));
+        jdAnalyses.save(new PostingJdAnalysis(second, 1, secondId, at));
+
+        var delayed = raceWhileHoldingPostingLock(second.getJobPostingId(), locked -> {
+            // 두 번째 공고가 잠금 대기 중이어도 첫 번째 복원은 다른 트랜잭션에서 읽을 수 있어야 한다.
+            assertThat(attempts.findByEventId(firstId)).isPresent();
+            assertThat(attempts.findByEventId(secondId)).isEmpty();
+        }, () -> attemptService.findDelayedAttempts(Stage.JD, OffsetDateTime.now()));
+        assertThat(delayed).extracting(DelayedAttemptSnapshot::eventId).containsOnlyOnce(firstId, secondId);
+    }
+
+    @Test
+    void delayedScanFiltersWithdrawnOwnersWithoutLoadingApplicants() {
+        var owner = newApplicant();
+        String removed = delayedJd(owner);
+        String active = delayedJd(newApplicant());
+        tx.executeWithoutResult(status -> applicants.findById(owner.getApplicantId()).orElseThrow().withdraw());
+        var now = OffsetDateTime.now();
+        var statistics = entityManagerFactory.unwrap(org.hibernate.SessionFactory.class).getStatistics();
+        boolean enabled = statistics.isStatisticsEnabled();
+        statistics.setStatisticsEnabled(true);
+        try {
+            var owners = statistics.getEntityStatistics(Applicant.class.getName());
+            long before = owners.getLoadCount();
+            assertThat(attemptService.findDelayedAttempts(Stage.JD, now))
+                    .extracting(DelayedAttemptSnapshot::eventId).contains(active).doesNotContain(removed);
+            assertThat(owners.getLoadCount()).isEqualTo(before);
+        } finally {
+            statistics.setStatisticsEnabled(enabled);
+        }
+        assertThat(attempts.findDelayedWithExplicitDeadline(Stage.JD, now))
+                .extracting(PostingAnalysisAttempt::getEventId).contains(active).doesNotContain(removed);
+        assertThat(attempts.findDelayedByDeadlineOrRequestedAt(Stage.JD, now, now.minusMinutes(5)))
+                .extracting(PostingAnalysisAttempt::getEventId).contains(active).doesNotContain(removed);
+    }
 }

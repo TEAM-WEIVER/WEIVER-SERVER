@@ -22,8 +22,10 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
 import java.time.Duration;
@@ -51,6 +53,7 @@ public class PostingAnalysisAttemptService {
     private final PostingDocumentAnalysisRepository documents;
     private final PostingDocumentSubmissionRepository submissions;
     private final PostingAnalysisRecoveryProperties recoveryProperties;
+    private final PlatformTransactionManager transactionManager;
 
     /** 커밋 후 발행 실패 보상 처리 결과. */
     public enum PublishFailureResult {
@@ -363,17 +366,31 @@ public class PostingAnalysisAttemptService {
      *
      * <p>누락된 이력만 복원하며 자동으로 실패 확정·잠금 해제·재발행하지 않는다.
      */
-    @Transactional
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public List<DelayedAttemptSnapshot> findDelayedAttempts(Stage stage, OffsetDateTime now) {
         Objects.requireNonNull(stage, "stage must not be null");
         Objects.requireNonNull(now, "now must not be null");
         Duration threshold = recoveryProperties.delayThreshold(stage).orElse(null);
         OffsetDateTime cutoff = threshold == null ? null : now.minus(threshold);
-        if (stage == Stage.DOCUMENT) {
-            attempts.findMissingDocumentEvents(now, cutoff).forEach(this::restoreMissingAttempt);
-        } else if (cutoff != null) {
-            attempts.findMissingJdEvents(cutoff).forEach(this::restoreMissingAttempt);
+        var read = new TransactionTemplate(transactionManager);
+        read.setReadOnly(true);
+        var write = new TransactionTemplate(transactionManager);
+
+        List<String> missing = read.execute(status -> {
+            if (stage == Stage.DOCUMENT) {
+                return attempts.findMissingDocumentEvents(now, cutoff);
+            }
+            return cutoff == null ? List.of() : attempts.findMissingJdEvents(cutoff);
+        });
+        // 다음 공고의 잠금을 기다리기 전에 이전 공고의 복원을 커밋하고 잠금을 해제한다.
+        for (String eventId : missing) {
+            write.executeWithoutResult(status -> restoreMissingAttempt(eventId));
         }
+        return read.execute(status -> loadDelayedAttempts(stage, now, threshold, cutoff));
+    }
+
+    private List<DelayedAttemptSnapshot> loadDelayedAttempts(
+            Stage stage, OffsetDateTime now, Duration threshold, OffsetDateTime cutoff) {
         List<PostingAnalysisAttempt> delayed = threshold == null
                 ? attempts.findDelayedWithExplicitDeadline(stage, now)
                 : attempts.findDelayedByDeadlineOrRequestedAt(stage, now, cutoff);
@@ -731,7 +748,7 @@ public class PostingAnalysisAttemptService {
             return false;
         }
         ApplicantJobPosting posting = postings.findById(attempt.getPostingId()).orElse(null);
-        return posting != null && !posting.getApplicant().isDeleted() && matchesCurrentInput(posting, attempt);
+        return posting != null && matchesCurrentInput(posting, attempt);
     }
 
     private boolean matchesCurrentInput(ApplicantJobPosting posting, PostingAnalysisAttempt attempt) {

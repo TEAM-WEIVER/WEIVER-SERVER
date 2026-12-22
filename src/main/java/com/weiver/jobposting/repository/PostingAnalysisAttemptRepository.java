@@ -63,6 +63,8 @@ public interface PostingAnalysisAttemptRepository extends JpaRepository<PostingA
     @Query("""
             select a from PostingAnalysisAttempt a
             where a.stage = :stage
+              and exists (select 1 from ApplicantJobPosting p
+                          where p.jobPostingId = a.postingId and p.applicant.deleted = false)
               and a.status = com.weiver.jobposting.domain.PostingAnalysisAttempt.Status.REQUESTED
               and a.deadlineAt is not null
               and a.deadlineAt <= :now
@@ -74,6 +76,8 @@ public interface PostingAnalysisAttemptRepository extends JpaRepository<PostingA
     @Query("""
             select a from PostingAnalysisAttempt a
             where a.stage = :stage
+              and exists (select 1 from ApplicantJobPosting p
+                          where p.jobPostingId = a.postingId and p.applicant.deleted = false)
               and a.status = com.weiver.jobposting.domain.PostingAnalysisAttempt.Status.REQUESTED
               and ((a.deadlineAt is not null and a.deadlineAt <= :now)
                    or (a.deadlineAt is null and a.requestedAt <= :requestedCutoff))

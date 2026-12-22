@@ -69,6 +69,9 @@ class PostingAnalysisAttemptServiceTest {
     @Mock
     private DomainEventPublisher domainEventPublisher;
 
+    @Mock
+    private org.springframework.transaction.PlatformTransactionManager transactionManager;
+
     private PostingAnalysisRecoveryProperties properties;
     private PostingAnalysisAttemptService service;
     private ApplicantJobPosting posting;
@@ -77,7 +80,7 @@ class PostingAnalysisAttemptServiceTest {
     void setUp() {
         properties = new PostingAnalysisRecoveryProperties(Duration.ofMinutes(5), Duration.ofMinutes(10), false);
         service = new PostingAnalysisAttemptService(
-                postings, attempts, jdAnalyses, documents, submissions, properties);
+                postings, attempts, jdAnalyses, documents, submissions, properties, transactionManager);
         posting = ApplicantJobPosting.builder()
                 .jobPostingId(POSTING_ID)
                 .publicId(POSTING_PUBLIC_ID)
