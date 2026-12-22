@@ -510,14 +510,56 @@ class InterviewFlowServiceTest {
     }
 
     @Test
+    @DisplayName("다음 질문 대기 중 재제출도 공고가 없는 과거 세션이면 거절한다")
+    void submitAnswer_RejectsResubmissionWithoutPosting() {
+        // given
+        UUID sessionId = UUID.randomUUID();
+        InterviewSession session = session(sessionId, applicant(), InterviewSessionStatus.WAITING_FOR_QUESTION,
+                List.of(new InterviewTurnDTO("S_01_00", 1, "첫 질문", "첫 답변")));
+        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+
+        // when & then
+        assertThatThrownBy(() -> interviewFlowService.submitAnswer(sessionId, APPLICANT_PUBLIC_ID,
+                new InterviewAnswerSubmitRequest("S_01_00", 1, "수정 답변")))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("지원 공고가 연결되지 않은 면접은 이어서 진행할 수 없습니다. 공고를 선택해 새 면접을 시작해 주세요.")
+                .extracting("code").isEqualTo(ErrorCode.APPLICANT_ANALYSIS_NOT_COMPLETED);
+        verifyNoInteractions(domainEventPublisher);
+    }
+
+    @Test
+    @DisplayName("다음 질문 대기 중 재제출도 공고에 인정된 서류 분석 성공이 없으면 거절한다")
+    void submitAnswer_RejectsResubmissionWhenPostingHasNoAcceptedAnalysis() {
+        // given
+        Applicant applicant = applicant();
+        ApplicantJobPosting posting = posting(applicant);
+        UUID sessionId = UUID.randomUUID();
+        InterviewSession session = session(sessionId, applicant, posting, InterviewSessionStatus.WAITING_FOR_QUESTION,
+                List.of(new InterviewTurnDTO("S_01_00", 1, "첫 질문", "첫 답변")));
+        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        given(interviewReadinessService.evaluate(posting))
+                .willReturn(blocked(PostingAnalysisGuidanceType.DOCUMENT_ANALYSIS_FAILED));
+
+        // when & then
+        assertThatThrownBy(() -> interviewFlowService.submitAnswer(sessionId, APPLICANT_PUBLIC_ID,
+                new InterviewAnswerSubmitRequest("S_01_00", 1, "수정 답변")))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage(REJECTION_MESSAGES.get(PostingAnalysisGuidanceType.DOCUMENT_ANALYSIS_FAILED))
+                .extracting("code").isEqualTo(ErrorCode.APPLICANT_ANALYSIS_NOT_COMPLETED);
+        verifyNoInteractions(domainEventPublisher);
+    }
+
+    @Test
     @DisplayName("답변 제출 재시도 중 이미 다음 질문 대기 상태면 다음 질문 요청 이벤트를 재발행하지 않는다")
     void submitAnswer_DoesNotRepublishQuestionRequestWhenAlreadyWaiting() {
         Applicant applicant = applicant();
+        ApplicantJobPosting posting = posting(applicant);
         UUID sessionId = UUID.randomUUID();
-        InterviewSession session = session(sessionId, applicant, InterviewSessionStatus.WAITING_FOR_QUESTION,
+        InterviewSession session = session(sessionId, applicant, posting, InterviewSessionStatus.WAITING_FOR_QUESTION,
                 List.of(new InterviewTurnDTO("S_01_00", 1, "첫 질문", "첫 답변")));
 
         given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        given(interviewReadinessService.evaluate(posting)).willReturn(ready("DEVELOPER", "BACKEND"));
 
         interviewFlowService.submitAnswer(
                 sessionId,
@@ -1525,15 +1567,18 @@ class InterviewFlowServiceTest {
         Applicant applicant = applicant();
         UUID sessionId = UUID.randomUUID();
         LocalDateTime requestedAt = LocalDateTime.now().minusSeconds(30);
+        ApplicantJobPosting posting = posting(applicant);
         InterviewSession session = InterviewSession.builder()
                 .interviewSessionId(sessionId)
                 .applicant(applicant)
+                .jobPosting(posting)
                 .quarter("2026Q4")
                 .sessionStatus(InterviewSessionStatus.WAITING_FOR_QUESTION)
                 .transcript(List.of(new InterviewTurnDTO("S_01_00", 1, "첫 질문", "첫 답변")))
                 .questionRequestedAt(requestedAt)
                 .build();
         given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        given(interviewReadinessService.evaluate(posting)).willReturn(ready("DEVELOPER", "BACKEND"));
 
         // when
         interviewFlowService.submitAnswer(

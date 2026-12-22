@@ -227,7 +227,7 @@ INTERVIEW_TRANSCRIPT_SAVE_REQUESTED / INTERVIEW_TRANSCRIPT_SAVED  면접 스크�
 INTERVIEW_REPORT_REQUESTED / INTERVIEW_REPORT_COMPLETED        면접 리포트 생성
 ```
 
-지원 공고 JD 요청은 등록·분석 입력 변경 트랜잭션에서 요청 ID와 JD 버전을 저장한 뒤 커밋 후 발행한다. 완료 시 correlation_id와 현재 버전을 대조한다. 지원 공고 서류 분석 요청은 현재 JD 버전의 분석 성공과 최종 제출본이 모두 있을 때 JD 완료 처리 또는 서류 제출 중 공고 행 잠금 안에서 요청 행을 저장하고 커밋 후 발행한다. 같은 공고·JD 버전·제출 버전 조합은 한 번만 요청한다. 질문과 리포트 요청의 posting_public_id는 세션에 연결된 공고의 공개 ID이며 과거 공고 없는 세션에서는 null이다.
+지원 공고 JD 요청은 등록·분석 입력 변경 트랜잭션에서 요청 ID와 JD 버전을 저장한 뒤 커밋 후 발행한다. 완료 시 correlation_id와 현재 버전을 대조한다. 지원 공고 서류 분석 요청은 현재 JD 버전의 분석 성공과 최종 제출본이 모두 있을 때 JD 완료 처리 또는 서류 제출 중 공고 행 잠금 안에서 요청 행을 저장하고 커밋 후 발행한다. 같은 공고·JD 버전·제출 버전 조합은 한 번만 요청한다. 질문과 리포트 요청의 posting_public_id는 세션에 연결된 공고의 공개 ID다. 질문 요청에는 항상 값이 있고, 과거 공고 없는 세션의 리포트 요청에서만 null일 수 있다.
 
 ### 5.4 발행 — `*EventService` → `DomainEventPublisher`
 

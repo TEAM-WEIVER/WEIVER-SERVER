@@ -127,7 +127,8 @@ public class InterviewFlowService {
      * 지원자 답변을 기존 질문 turn에 반영하고 다음 질문 생성 요청 이벤트를 발행한다.
      *
      * <p>job·role은 세션에 저장된 공고의 최초 성공 분석에서 다시 읽는다. 공고가 없는 과거 세션이나 인정된 성공이 없는 세션은
-     * 다른 값으로 메우지 않고 거절하며, 이때 트랜잭션이 롤백되어 답변도 반영되지 않는다.
+     * 다른 값으로 메우지 않고 거절하며, 이때 트랜잭션이 롤백되어 답변도 반영되지 않는다. 다음 질문을 기다리는 중의 재제출도
+     * 같은 기준으로 거절하고, 통과하면 답변만 갱신하며 질문을 다시 요청하지 않는다.
      */
     public InterviewWebSocketMessageResponse submitAnswer(
             UUID interviewSessionId,
@@ -149,13 +150,13 @@ public class InterviewFlowService {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "답변 대상 질문을 찾을 수 없습니다.");
         }
 
+        InterviewReadiness readiness = requireReadyAnalysis(session.getJobPosting());
         if (alreadyWaitingForQuestion) {
             return InterviewWebSocketMessageResponse.answerAccepted(session.getInterviewSessionId());
         }
 
         session.markQuestionRequested();
-        publishQuestionRequested(
-                session, requireReadyAnalysis(session.getJobPosting()), answeredTurn, answeredTurn.sequence() + 1);
+        publishQuestionRequested(session, readiness, answeredTurn, answeredTurn.sequence() + 1);
         return InterviewWebSocketMessageResponse.answerAccepted(session.getInterviewSessionId());
     }
 

@@ -791,6 +791,42 @@ class PostingInterviewFlowIntegrationTest {
     }
 
     @Test
+    @DisplayName("#261: 다음 질문 대기 중 재제출도 쓸 수 있는 분석이 없으면 저장된 답변을 바꾸지 않고, 있으면 답변만 바꾼다")
+    void resubmittedAnswer_ChangesRecordOnlyWithUsableAnalysis() throws Exception {
+        // given
+        Applicant applicant = newApplicant();
+        String notAnalyzed = newPosting(applicant);
+        String analyzed = newPosting(applicant);
+        succeedAnalysis(applicant, analyzed, "DEVELOPER", "BACKEND");
+        InterviewTurnDTO answered = new InterviewTurnDTO("S_01_00", 1, "첫 질문", "첫 답변");
+        UUID withoutPosting = saveSession(applicant, null, InterviewSessionStatus.WAITING_FOR_QUESTION, answered);
+        UUID withoutSuccess = saveSession(applicant, notAnalyzed, InterviewSessionStatus.WAITING_FOR_QUESTION, answered);
+        UUID usable = saveSession(applicant, analyzed, InterviewSessionStatus.WAITING_FOR_QUESTION, answered);
+        Map<String, Object> resubmission = Map.of("question_code", "S_01_00", "sequence", 1, "answer", "수정 답변");
+
+        try (Wire wire = connect(applicant)) {
+            for (UUID sessionId : List.of(withoutPosting, withoutSuccess)) {
+                // when
+                wire.session().send("/app/interviews/" + sessionId + "/answers", resubmission);
+
+                // then
+                assertThat(frame(wire.frames(), "ERROR").path("error_code").asText())
+                        .isEqualTo("APPLICANT_ANALYSIS_NOT_COMPLETED");
+                InterviewSession session = sessionRepository.findByInterviewSessionId(sessionId).orElseThrow();
+                assertThat(session.getTranscript()).containsExactly(answered);
+                assertThat(session.getSessionStatus()).isEqualTo(InterviewSessionStatus.WAITING_FOR_QUESTION);
+            }
+
+            // when & then: 분석이 있는 세션은 답변만 바뀌고 질문을 다시 요청하지 않는다.
+            wire.session().send("/app/interviews/" + usable + "/answers", resubmission);
+            frame(wire.frames(), "ANSWER_ACCEPTED");
+            assertThat(sessionRepository.findByInterviewSessionId(usable).orElseThrow().getTranscript().get(0).answer())
+                    .isEqualTo("수정 답변");
+            assertAiQueueEmpty();
+        }
+    }
+
+    @Test
     @DisplayName("#261: 실제 분석하기 진행 중·실패에는 시작을 막고, 재시도가 성공하면 추가 분석 없이 두 번 면접한다")
     void analysisRequest_BlocksStartUntilRetrySucceedsThenAllowsTwoInterviews() throws Exception {
         Applicant applicant = newApplicant();
@@ -1435,10 +1471,15 @@ class PostingInterviewFlowIntegrationTest {
     }
 
     private UUID saveQuestionReadySession(Applicant applicant, String postingPublicId) {
+        return saveSession(applicant, postingPublicId, InterviewSessionStatus.QUESTION_READY,
+                InterviewTurnDTO.questionOnly("S_01_00", 1, "첫 질문"));
+    }
+
+    private UUID saveSession(Applicant applicant, String postingPublicId, InterviewSessionStatus status,
+                             InterviewTurnDTO turn) {
         return sessionRepository.save(InterviewSession.builder().applicant(applicant)
                 .jobPosting(postingPublicId == null ? null : posting(postingPublicId))
-                .quarter("2026Q2").sessionStatus(InterviewSessionStatus.QUESTION_READY)
-                .transcript(List.of(InterviewTurnDTO.questionOnly("S_01_00", 1, "첫 질문"))).build())
+                .quarter("2026Q2").sessionStatus(status).transcript(List.of(turn)).build())
                 .getInterviewSessionId();
     }
 
@@ -1449,7 +1490,13 @@ class PostingInterviewFlowIntegrationTest {
             implements AutoCloseable {
         @Override
         public void close() {
-            client.stop();
+            try {
+                if (session.isConnected()) {
+                    session.disconnect();
+                }
+            } finally {
+                client.stop();
+            }
         }
     }
 
