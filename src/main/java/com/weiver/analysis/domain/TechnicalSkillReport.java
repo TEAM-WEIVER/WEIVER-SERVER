@@ -68,7 +68,7 @@ public class TechnicalSkillReport extends BaseTimeEntity {
 
     /**
      * 프로필 분석 결과로 직무(job)와 역할(role)이 모두 저장됐는지 판단한다.
-     * 제출 상태 조회와 면접 시작 검증이 같은 기준을 쓴다. 저장 값은 바꾸지 않는다.
+     * 면접 시작은 이 값이 아니라 공고별 분석 결과로 판단한다(#261). 저장 값은 바꾸지 않는다.
      */
     public boolean isAnalysisCompleted() {
         return StringUtils.hasText(job) && StringUtils.hasText(role);

@@ -14,7 +14,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.weiver.applicant.domain.Applicant;
 import com.weiver.applicant.domain.Resume;
 import com.weiver.applicant.service.ResumeService;
-import com.weiver.applicant.service.ApplicantAnalysisSubmissionService;
 import com.weiver.applicant.repository.ApplicantRepository;
 import com.weiver.global.event.dto.EventEnvelope;
 import com.weiver.global.event.dto.EventType;
@@ -39,11 +38,17 @@ import com.weiver.interview.event.dto.InterviewTranscriptSavedData;
 import com.weiver.interview.repository.InterviewSessionRepository;
 import com.weiver.interview.type.InterviewSessionStatus;
 import com.weiver.jobposting.domain.ApplicantJobPosting;
+import com.weiver.jobposting.service.ApplicantJobPostingService;
+import com.weiver.jobposting.service.InterviewReadiness;
+import com.weiver.jobposting.service.InterviewReadinessService;
+import com.weiver.jobposting.type.PostingAnalysisGuidanceType;
+import com.weiver.jobposting.type.PostingAnalysisProgressStatus;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -96,6 +101,21 @@ class InterviewFlowServiceTest {
             "보편주의", 0.69
     );
 
+    /** 사유별 거절 안내. 클라이언트에 그대로 보이는 문구라 값을 고정한다. */
+    private static final Map<PostingAnalysisGuidanceType, String> REJECTION_MESSAGES = Map.of(
+            PostingAnalysisGuidanceType.ANALYSIS_NOT_STARTED,
+            "공고 분석을 시작하지 않았습니다. 분석을 완료한 뒤 면접을 진행해 주세요.",
+            PostingAnalysisGuidanceType.ANALYSIS_IN_PROGRESS,
+            "공고 분석이 진행 중입니다. 분석이 끝난 뒤 면접을 진행해 주세요.",
+            PostingAnalysisGuidanceType.JD_ANALYSIS_FAILED,
+            "공고 내용 분석에 실패했습니다. 분석을 다시 요청해 주세요.",
+            PostingAnalysisGuidanceType.DOCUMENT_ANALYSIS_FAILED,
+            "지원 서류 분석에 실패했습니다. 분석을 다시 요청해 주세요.",
+            PostingAnalysisGuidanceType.PORTFOLIO_NOT_ANALYZED,
+            "포트폴리오를 분석하지 못했습니다. 포트폴리오 파일을 확인한 뒤 분석을 다시 요청해 주세요.",
+            PostingAnalysisGuidanceType.JOB_ROLE_UNRESOLVED,
+            "지원 직군과 직무를 확인하지 못했습니다. 지원 서류를 보완한 뒤 분석을 다시 요청해 주세요.");
+
     @InjectMocks
     private InterviewFlowService interviewFlowService;
 
@@ -109,8 +129,9 @@ class InterviewFlowServiceTest {
     @Mock private DomainEventPublisher domainEventPublisher;
     @Mock private SimpMessagingTemplate messagingTemplate;
     @Mock private InterviewQuestionVoiceService interviewQuestionVoiceService;
-    @Mock private ApplicantAnalysisSubmissionService applicantAnalysisSubmissionService;
     @Mock private ResumeService resumeService;
+    @Mock private ApplicantJobPostingService applicantJobPostingService;
+    @Mock private InterviewReadinessService interviewReadinessService;
     // 실제 타이머를 SimpleMeterRegistry에 기록해 flow·outcome 태그까지 검증한다.
     private final SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
     @Spy private AiRoundtripMetrics aiRoundtripMetrics = new AiRoundtripMetrics(meterRegistry);
@@ -119,16 +140,8 @@ class InterviewFlowServiceTest {
     @DisplayName("면접 시작 시 새 세션을 만들고 첫 질문 생성 요청 이벤트를 발행한다")
     void startInterview_CreatesSessionAndPublishesFirstQuestionRequest() {
         Applicant applicant = applicant();
-        TechnicalSkillReport technicalSkillReport = TechnicalSkillReport.builder()
-                .job("DEVELOPER")
-                .role("BACKEND")
-                .build();
-
         given(applicantRepository.findByPublicId(APPLICANT_PUBLIC_ID)).willReturn(Optional.of(applicant));
-        given(resumeService.requireApplicationResume(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID))
-                .willReturn(applicationResume(applicant, posting(applicant)));
-        given(applicantAnalysisSubmissionService.isCurrentCompleted(applicant)).willReturn(true);
-        given(technicalSkillReportRepository.findByApplicant(applicant)).willReturn(Optional.of(technicalSkillReport));
+        givenReadyPosting(applicant, posting(applicant));
 
         InterviewStartResponse response = interviewFlowService.startInterview(
                 APPLICANT_PUBLIC_ID,
@@ -167,10 +180,7 @@ class InterviewFlowServiceTest {
     void startInterview_AllowsMultipleSessionsForSameApplicant() {
         Applicant applicant = applicant();
         given(applicantRepository.findByPublicId(APPLICANT_PUBLIC_ID)).willReturn(Optional.of(applicant));
-        given(resumeService.requireApplicationResume(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID))
-                .willReturn(applicationResume(applicant, posting(applicant)));
-        given(applicantAnalysisSubmissionService.isCurrentCompleted(applicant)).willReturn(true);
-        given(technicalSkillReportRepository.findByApplicant(applicant)).willReturn(Optional.of(completedAnalysis()));
+        givenReadyPosting(applicant, posting(applicant));
 
         interviewFlowService.startInterview(APPLICANT_PUBLIC_ID, startRequest());
         interviewFlowService.startInterview(APPLICANT_PUBLIC_ID, startRequest());
@@ -183,49 +193,85 @@ class InterviewFlowServiceTest {
         verify(domainEventPublisher, times(2)).publishAfterCommit(any());
     }
 
-    @Test
-    @DisplayName("현재 제출 건이 COMPLETED여도 기술 리포트가 없으면 면접을 시작할 수 없다")
-    void startInterview_RejectsWhenApplicantAnalysisIsNotCompleted() {
+    @ParameterizedTest
+    @EnumSource(PostingAnalysisGuidanceType.class)
+    @DisplayName("공고 분석이 준비되지 않으면 사유마다 거절하고 세션 저장·이벤트 발행을 하지 않는다")
+    void startInterview_RejectsWhenPostingAnalysisIsNotReady(PostingAnalysisGuidanceType guidance) {
+        // given
         Applicant applicant = applicant();
+        ApplicantJobPosting posting = posting(applicant);
         given(applicantRepository.findByPublicId(APPLICANT_PUBLIC_ID)).willReturn(Optional.of(applicant));
-        given(resumeService.requireApplicationResume(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID))
-                .willReturn(applicationResume(applicant, posting(applicant)));
-        given(applicantAnalysisSubmissionService.isCurrentCompleted(applicant)).willReturn(true);
-        given(technicalSkillReportRepository.findByApplicant(applicant)).willReturn(Optional.empty());
+        givenPostingWithResume(applicant, posting);
+        given(interviewReadinessService.evaluate(posting)).willReturn(blocked(guidance));
 
-        assertThatThrownBy(() -> interviewFlowService.startInterview(
-                APPLICANT_PUBLIC_ID,
-                startRequest()
-        ))
+        // when & then
+        assertThatThrownBy(() -> interviewFlowService.startInterview(APPLICANT_PUBLIC_ID, startRequest()))
                 .isInstanceOf(BusinessException.class)
+                .hasMessage(REJECTION_MESSAGES.get(guidance))
                 .extracting("code")
                 .isEqualTo(ErrorCode.APPLICANT_ANALYSIS_NOT_COMPLETED);
 
-        verifyNoInteractions(domainEventPublisher);
+        verifyNoInteractions(interviewSessionRepository, domainEventPublisher, messagingTemplate);
     }
 
     @Test
-    @DisplayName("리포트가 남아 있어도 현재 제출 건이 COMPLETED가 아니면(REQUESTED 등) 면접을 시작할 수 없다")
-    void startInterview_RejectsWhenCurrentSubmissionIsNotCompleted() {
+    @DisplayName("거절 안내는 사유 6종을 모두 구분한다")
+    void rejectionMessages_AreDistinctForEveryGuidance() {
+        assertThat(REJECTION_MESSAGES).containsOnlyKeys(PostingAnalysisGuidanceType.values());
+        assertThat(REJECTION_MESSAGES.values()).doesNotHaveDuplicates();
+    }
+
+    @Test
+    @DisplayName("지원자 공통 분석 리포트가 남아 있어도 공고 분석이 없으면 면접을 시작할 수 없고 공통 리포트는 읽지 않는다")
+    void startInterview_IgnoresApplicantLevelAnalysis() {
+        // given
         Applicant applicant = applicant();
+        ApplicantJobPosting posting = posting(applicant);
         given(applicantRepository.findByPublicId(APPLICANT_PUBLIC_ID)).willReturn(Optional.of(applicant));
-        given(resumeService.requireApplicationResume(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID))
-                .willReturn(applicationResume(applicant, posting(applicant)));
-        // 이전 제출의 분석 리포트(job·role 있음)가 남아 있는 상황. 시작 검증이 상태에서 막으므로 읽히지 않을 수 있다.
+        givenPostingWithResume(applicant, posting);
+        // 공통 분석 결과(job·role 있음)가 남은 상황. 읽지 않아야 하므로 lenient로 둔다.
         org.mockito.Mockito.lenient().when(technicalSkillReportRepository.findByApplicant(applicant))
                 .thenReturn(Optional.of(completedAnalysis()));
-        given(applicantAnalysisSubmissionService.isCurrentCompleted(applicant)).willReturn(false);
+        given(interviewReadinessService.evaluate(posting))
+                .willReturn(blocked(PostingAnalysisGuidanceType.ANALYSIS_NOT_STARTED));
 
-        assertThatThrownBy(() -> interviewFlowService.startInterview(
-                APPLICANT_PUBLIC_ID,
-                startRequest()
-        ))
+        // when & then
+        assertThatThrownBy(() -> interviewFlowService.startInterview(APPLICANT_PUBLIC_ID, startRequest()))
                 .isInstanceOf(BusinessException.class)
                 .extracting("code")
                 .isEqualTo(ErrorCode.APPLICANT_ANALYSIS_NOT_COMPLETED);
 
         verify(interviewSessionRepository, never()).save(any());
-        verifyNoInteractions(domainEventPublisher);
+        verifyNoInteractions(domainEventPublisher, technicalSkillReportRepository);
+    }
+
+    @Test
+    @DisplayName("공고를 잠근 뒤 한 번만 판정하고, 질문 요청 하나만 발행하며 공통 기술 리포트는 읽지 않는다")
+    void startInterview_JudgesLockedPostingOnceAndPublishesOnlyQuestionRequest() {
+        // given
+        Applicant applicant = applicant();
+        ApplicantJobPosting posting = posting(applicant);
+        given(applicantRepository.findByPublicId(APPLICANT_PUBLIC_ID)).willReturn(Optional.of(applicant));
+        givenPostingWithResume(applicant, posting);
+        given(interviewReadinessService.evaluate(posting)).willReturn(ready("DEVELOPER", "FRONTEND"));
+
+        // when
+        interviewFlowService.startInterview(APPLICANT_PUBLIC_ID, startRequest());
+
+        // then
+        var order = org.mockito.Mockito.inOrder(applicantJobPostingService, resumeService, interviewReadinessService,
+                interviewSessionRepository);
+        order.verify(applicantJobPostingService).requireOwnedPostingForUpdate(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID);
+        order.verify(resumeService).findApplicationResume(posting);
+        order.verify(interviewReadinessService).evaluate(posting);
+        order.verify(interviewSessionRepository).save(any());
+        org.mockito.Mockito.verifyNoMoreInteractions(applicantJobPostingService, resumeService, interviewReadinessService);
+
+        InterviewQuestionRequestedData data = onlyQuestionRequest();
+        assertThat(data.postingPublicId()).isEqualTo(POSTING_PUBLIC_ID);
+        assertThat(data.job()).isEqualTo("DEVELOPER");
+        assertThat(data.role()).isEqualTo("FRONTEND");
+        verifyNoInteractions(technicalSkillReportRepository);
     }
 
     @Test
@@ -240,10 +286,7 @@ class InterviewFlowServiceTest {
         interviewFlowService.requestAnalysis(submittedSessionId, APPLICANT_PUBLIC_ID);
 
         given(applicantRepository.findByPublicId(APPLICANT_PUBLIC_ID)).willReturn(Optional.of(applicant));
-        given(resumeService.requireApplicationResume(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID))
-                .willReturn(applicationResume(applicant, posting(applicant)));
-        given(applicantAnalysisSubmissionService.isCurrentCompleted(applicant)).willReturn(true);
-        given(technicalSkillReportRepository.findByApplicant(applicant)).willReturn(Optional.of(completedAnalysis()));
+        givenReadyPosting(applicant, posting(applicant));
 
         // when
         InterviewStartResponse response = interviewFlowService.startInterview(
@@ -269,7 +312,8 @@ class InterviewFlowServiceTest {
                 .extracting("code")
                 .isEqualTo(ErrorCode.VALIDATION_FAILED);
 
-        verifyNoInteractions(applicantRepository, resumeService, interviewSessionRepository, domainEventPublisher);
+        verifyNoInteractions(applicantRepository, applicantJobPostingService, resumeService, interviewReadinessService,
+                interviewSessionRepository, domainEventPublisher);
     }
 
     @ParameterizedTest
@@ -279,8 +323,15 @@ class InterviewFlowServiceTest {
         // given
         Applicant applicant = applicant();
         given(applicantRepository.findByPublicId(APPLICANT_PUBLIC_ID)).willReturn(Optional.of(applicant));
-        given(resumeService.requireApplicationResume(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID))
-                .willThrow(new BusinessException(ErrorCode.valueOf(errorCode)));
+        var lockedPosting = given(applicantJobPostingService.requireOwnedPostingForUpdate(
+                APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID));
+        if (errorCode.equals("JOB_POSTING_NOT_FOUND")) {
+            lockedPosting.willThrow(new BusinessException(ErrorCode.JOB_POSTING_NOT_FOUND));
+        } else {
+            ApplicantJobPosting posting = posting(applicant);
+            lockedPosting.willReturn(posting);
+            given(resumeService.findApplicationResume(posting)).willReturn(Optional.empty());
+        }
 
         // when & then
         assertThatThrownBy(() -> interviewFlowService.startInterview(APPLICANT_PUBLIC_ID, startRequest()))
@@ -288,20 +339,17 @@ class InterviewFlowServiceTest {
                 .extracting("code")
                 .isEqualTo(ErrorCode.valueOf(errorCode));
 
-        verifyNoInteractions(applicantAnalysisSubmissionService, interviewSessionRepository, domainEventPublisher);
+        verifyNoInteractions(interviewReadinessService, interviewSessionRepository, domainEventPublisher);
     }
 
     @Test
-    @DisplayName("V2: 시작에 성공하면 세션의 jobPosting이 이력서의 공고이고 기존과 같은 질문 요청을 발행한다")
-    void startInterview_SetsJobPostingFromApplicationResume() {
+    @DisplayName("V2: 시작에 성공하면 세션의 jobPosting이 잠근 공고이고 기존과 같은 질문 요청을 발행한다")
+    void startInterview_SetsLockedJobPosting() {
         // given
         Applicant applicant = applicant();
         ApplicantJobPosting posting = posting(applicant);
         given(applicantRepository.findByPublicId(APPLICANT_PUBLIC_ID)).willReturn(Optional.of(applicant));
-        given(resumeService.requireApplicationResume(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID))
-                .willReturn(applicationResume(applicant, posting));
-        given(applicantAnalysisSubmissionService.isCurrentCompleted(applicant)).willReturn(true);
-        given(technicalSkillReportRepository.findByApplicant(applicant)).willReturn(Optional.of(completedAnalysis()));
+        givenReadyPosting(applicant, posting);
 
         // when
         InterviewStartResponse response = interviewFlowService.startInterview(APPLICANT_PUBLIC_ID, startRequest());
@@ -323,10 +371,7 @@ class InterviewFlowServiceTest {
         // given
         Applicant applicant = applicant();
         given(applicantRepository.findByPublicId(APPLICANT_PUBLIC_ID)).willReturn(Optional.of(applicant));
-        given(resumeService.requireApplicationResume(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID))
-                .willReturn(applicationResume(applicant, posting(applicant)));
-        given(applicantAnalysisSubmissionService.isCurrentCompleted(applicant)).willReturn(true);
-        given(technicalSkillReportRepository.findByApplicant(applicant)).willReturn(Optional.of(completedAnalysis()));
+        givenReadyPosting(applicant, posting(applicant));
 
         // when
         interviewFlowService.startInterview(APPLICANT_PUBLIC_ID, startRequest());
@@ -350,11 +395,12 @@ class InterviewFlowServiceTest {
     void submitAnswer_UpdatesTurnAndPublishesNextQuestionRequest() {
         Applicant applicant = applicant();
         UUID sessionId = UUID.randomUUID();
-        InterviewSession session = session(sessionId, applicant, InterviewSessionStatus.QUESTION_READY,
+        ApplicantJobPosting posting = posting(applicant);
+        InterviewSession session = session(sessionId, applicant, posting, InterviewSessionStatus.QUESTION_READY,
                 List.of(InterviewTurnDTO.questionOnly("S_01_00", 1, "첫 질문")));
 
         given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
-        given(technicalSkillReportRepository.findByApplicant(applicant)).willReturn(Optional.of(completedAnalysis()));
+        given(interviewReadinessService.evaluate(posting)).willReturn(ready("DEVELOPER", "BACKEND"));
 
         interviewFlowService.submitAnswer(
                 sessionId,
@@ -373,11 +419,94 @@ class InterviewFlowServiceTest {
         EventEnvelope<?> envelope = eventCaptor.getValue();
         assertThat(envelope.eventType()).isEqualTo(EventType.INTERVIEW_QUESTION_REQUESTED);
         InterviewQuestionRequestedData data = (InterviewQuestionRequestedData) envelope.data();
-        assertThat(data.postingPublicId()).isNull();
+        assertThat(data.postingPublicId()).isEqualTo(POSTING_PUBLIC_ID);
+        assertThat(data.job()).isEqualTo("DEVELOPER");
+        assertThat(data.role()).isEqualTo("BACKEND");
+        verifyNoInteractions(technicalSkillReportRepository, applicantJobPostingService);
         assertThat(data.sequence()).isEqualTo(2);
         assertThat(data.lastQuestionCode()).isEqualTo("S_01_00");
         assertThat(data.lastInterview().question()).isEqualTo("첫 질문");
         assertThat(data.lastInterview().answer()).isEqualTo("첫 답변");
+    }
+
+    @Test
+    @DisplayName("첫 질문과 후속 질문은 세션 공고의 같은 job·role·posting_public_id를 쓴다")
+    void questionRequests_KeepPostingJobAndRoleThroughoutSession() {
+        // given
+        Applicant applicant = applicant();
+        given(applicantRepository.findByPublicId(APPLICANT_PUBLIC_ID)).willReturn(Optional.of(applicant));
+        givenReadyPosting(applicant, posting(applicant));
+        interviewFlowService.startInterview(APPLICANT_PUBLIC_ID, startRequest());
+        ArgumentCaptor<InterviewSession> sessionCaptor = ArgumentCaptor.forClass(InterviewSession.class);
+        verify(interviewSessionRepository).save(sessionCaptor.capture());
+        InterviewSession session = sessionCaptor.getValue();
+        UUID sessionId = session.getInterviewSessionId();
+        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+
+        // when
+        for (int sequence = 1; sequence <= 2; sequence++) {
+            String code = "S_0" + sequence + "_00";
+            interviewFlowService.handleQuestionGenerated(
+                    new InterviewQuestionGeneratedData(1L, sessionId, code, sequence, "질문 " + sequence));
+            interviewFlowService.submitAnswer(sessionId, APPLICANT_PUBLIC_ID,
+                    new InterviewAnswerSubmitRequest(code, sequence, "답변 " + sequence));
+        }
+
+        // then
+        ArgumentCaptor<EventEnvelope<?>> eventCaptor = ArgumentCaptor.forClass(EventEnvelope.class);
+        verify(domainEventPublisher, times(3)).publishAfterCommit(eventCaptor.capture());
+        assertThat(eventCaptor.getAllValues()).allSatisfy(envelope -> {
+            assertThat(envelope.eventType()).isEqualTo(EventType.INTERVIEW_QUESTION_REQUESTED);
+            InterviewQuestionRequestedData data = (InterviewQuestionRequestedData) envelope.data();
+            assertThat(data.postingPublicId()).isEqualTo(POSTING_PUBLIC_ID);
+            assertThat(data.job()).isEqualTo("DEVELOPER");
+            assertThat(data.role()).isEqualTo("BACKEND");
+        });
+        verifyNoInteractions(technicalSkillReportRepository);
+    }
+
+    @Test
+    @DisplayName("공고가 없는 과거 세션의 후속 질문은 공통 리포트로 메우지 않고 거절한다")
+    void submitAnswer_RejectsSessionWithoutPosting() {
+        // given
+        UUID sessionId = UUID.randomUUID();
+        InterviewSession session = session(sessionId, applicant(), InterviewSessionStatus.QUESTION_READY,
+                List.of(InterviewTurnDTO.questionOnly("S_01_00", 1, "첫 질문")));
+        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+
+        // when & then
+        assertThatThrownBy(() -> interviewFlowService.submitAnswer(sessionId, APPLICANT_PUBLIC_ID,
+                new InterviewAnswerSubmitRequest("S_01_00", 1, "첫 답변")))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("지원 공고가 연결되지 않은 면접은 이어서 진행할 수 없습니다. 공고를 선택해 새 면접을 시작해 주세요.")
+                .extracting("code")
+                .isEqualTo(ErrorCode.APPLICANT_ANALYSIS_NOT_COMPLETED);
+
+        verifyNoInteractions(domainEventPublisher, technicalSkillReportRepository, interviewReadinessService);
+    }
+
+    @Test
+    @DisplayName("인정된 서류 분석 성공이 없는 세션의 후속 질문은 공통 리포트로 메우지 않고 거절한다")
+    void submitAnswer_RejectsWhenPostingHasNoAcceptedAnalysis() {
+        // given
+        Applicant applicant = applicant();
+        ApplicantJobPosting posting = posting(applicant);
+        UUID sessionId = UUID.randomUUID();
+        InterviewSession session = session(sessionId, applicant, posting, InterviewSessionStatus.QUESTION_READY,
+                List.of(InterviewTurnDTO.questionOnly("S_01_00", 1, "첫 질문")));
+        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        given(interviewReadinessService.evaluate(posting))
+                .willReturn(blocked(PostingAnalysisGuidanceType.DOCUMENT_ANALYSIS_FAILED));
+
+        // when & then
+        assertThatThrownBy(() -> interviewFlowService.submitAnswer(sessionId, APPLICANT_PUBLIC_ID,
+                new InterviewAnswerSubmitRequest("S_01_00", 1, "첫 답변")))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage(REJECTION_MESSAGES.get(PostingAnalysisGuidanceType.DOCUMENT_ANALYSIS_FAILED))
+                .extracting("code")
+                .isEqualTo(ErrorCode.APPLICANT_ANALYSIS_NOT_COMPLETED);
+
+        verifyNoInteractions(domainEventPublisher, technicalSkillReportRepository);
     }
 
     @Test
@@ -720,6 +849,27 @@ class InterviewFlowServiceTest {
     }
 
     @Test
+    @DisplayName("리포트 요청은 세션에 저장된 공고의 posting_public_id를 담고 공고 분석을 다시 판정하지 않는다")
+    void handleTranscriptSaved_ReportRequestCarriesSessionPosting() {
+        // given
+        Applicant applicant = applicant();
+        UUID sessionId = UUID.randomUUID();
+        InterviewSession session = session(sessionId, applicant, posting(applicant),
+                InterviewSessionStatus.TRANSCRIPT_SAVE_REQUESTED, List.of());
+        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+
+        // when
+        interviewFlowService.handleTranscriptSaved(new InterviewTranscriptSavedData(1L, sessionId, true));
+
+        // then
+        ArgumentCaptor<EventEnvelope<?>> eventCaptor = ArgumentCaptor.forClass(EventEnvelope.class);
+        verify(domainEventPublisher).publishAfterCommit(eventCaptor.capture());
+        JsonNode payload = new ObjectMapper().valueToTree(eventCaptor.getValue().data());
+        assertThat(payload.get("posting_public_id").asText()).isEqualTo(POSTING_PUBLIC_ID);
+        verifyNoInteractions(interviewReadinessService, technicalSkillReportRepository);
+    }
+
+    @Test
     @DisplayName("transcript 저장 완료 이벤트는 transcript 저장 요청 상태에서만 처리한다")
     void handleTranscriptSaved_RejectsOutOfOrderEvent() {
         Applicant applicant = applicant();
@@ -839,6 +989,77 @@ class InterviewFlowServiceTest {
         assertThat(cultureReport.getCulturefitStyles()).isEqualTo(CulturefitStyle.INCLUSIVE_INNOVATOR);
         assertThat(cultureReport.getCulturefitTag()).containsExactly("주도성");
         verifyNoInteractions(messagingTemplate);
+    }
+
+    @Test
+    @DisplayName("공통 분석이 없던 구직자도 면접 스킬 태그를 저장하고 job·role은 비워 둔다")
+    void handleReportCompleted_SavesSkillTagsWhenTechnicalReportMissing() {
+        // given
+        Applicant applicant = applicant();
+        UUID sessionId = givenReportRequestedWithoutTechnicalReport(applicant);
+
+        // when
+        interviewFlowService.handleReportCompleted(
+                reportCompleted(sessionId, validEvaluation(), new CultureAxisData(0.1, 0.1)));
+
+        // then
+        ArgumentCaptor<TechnicalSkillReport> captor = ArgumentCaptor.forClass(TechnicalSkillReport.class);
+        verify(technicalSkillReportRepository).save(captor.capture());
+        TechnicalSkillReport saved = captor.getValue();
+        assertThat(saved.getApplicant()).isSameAs(applicant);
+        assertThat(saved.getSkillTags()).containsExactly("Spring", "Java");
+        assertThat(saved.getApplicationProviderTags()).containsExactly("Java");
+        assertThat(saved.getJob()).isNull();
+        assertThat(saved.getRole()).isNull();
+    }
+
+    @Test
+    @DisplayName("기술 리포트가 없을 때 비어 있는 태그 목록은 저장 값에 넣지 않는다")
+    void handleReportCompleted_IgnoresEmptyTagListWhenTechnicalReportMissing() {
+        // given
+        UUID sessionId = givenReportRequestedWithoutTechnicalReport(applicant());
+
+        // when
+        interviewFlowService.handleReportCompleted(new InterviewReportCompletedData(1L, sessionId, "홍길동",
+                List.of("Spring"), List.of(), validEvaluation(), EXTRACTED_CULTUREFIT, null));
+
+        // then
+        ArgumentCaptor<TechnicalSkillReport> captor = ArgumentCaptor.forClass(TechnicalSkillReport.class);
+        verify(technicalSkillReportRepository).save(captor.capture());
+        assertThat(captor.getValue().getSkillTags()).containsExactly("Spring");
+        assertThat(captor.getValue().getApplicationProviderTags()).isNull();
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @MethodSource("emptyTags")
+    @DisplayName("기술 리포트가 없고 두 태그 목록이 모두 비면 행을 만들지 않는다")
+    void handleReportCompleted_DoesNotCreateTechnicalReportWithoutTags(List<String> tags) {
+        // given
+        UUID sessionId = givenReportRequestedWithoutTechnicalReport(applicant());
+
+        // when
+        interviewFlowService.handleReportCompleted(new InterviewReportCompletedData(1L, sessionId, "홍길동",
+                tags, tags, validEvaluation(), EXTRACTED_CULTUREFIT, null));
+
+        // then
+        verify(technicalSkillReportRepository, never()).save(any());
+    }
+
+    private static Stream<List<String>> emptyTags() {
+        return Stream.of(List.of());
+    }
+
+    /** 리포트 회신을 기다리는 세션. 지원자 단위 리포트는 아직 없다. */
+    private UUID givenReportRequestedWithoutTechnicalReport(Applicant applicant) {
+        UUID sessionId = UUID.randomUUID();
+        InterviewSession session = session(sessionId, applicant, InterviewSessionStatus.REPORT_REQUESTED, List.of());
+        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        given(applicantRepository.findById(1L)).willReturn(Optional.of(applicant));
+        given(detailAnalysisReportRepository.findByInterviewSession_InterviewSessionId(sessionId)).willReturn(Optional.empty());
+        given(technicalSkillReportRepository.findByApplicant_ApplicantId(1L)).willReturn(Optional.empty());
+        given(cultureReportRepository.findByApplicant_ApplicantId(1L)).willReturn(Optional.empty());
+        return sessionId;
     }
 
     @Test
@@ -1344,6 +1565,39 @@ class InterviewFlowServiceTest {
         return Resume.application(applicant, posting);
     }
 
+    /** 본인 공고(잠금 조회)와 그 공고의 이력서가 있다. */
+    private void givenPostingWithResume(Applicant applicant, ApplicantJobPosting posting) {
+        given(applicantJobPostingService.requireOwnedPostingForUpdate(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID))
+                .willReturn(posting);
+        given(resumeService.findApplicationResume(posting))
+                .willReturn(Optional.of(applicationResume(applicant, posting)));
+    }
+
+    /** 이력서가 있고 서류 분석의 최초 성공이 인정된 공고. */
+    private void givenReadyPosting(Applicant applicant, ApplicantJobPosting posting) {
+        givenPostingWithResume(applicant, posting);
+        given(interviewReadinessService.evaluate(posting)).willReturn(ready("DEVELOPER", "BACKEND"));
+    }
+
+    private InterviewReadiness ready(String job, String role) {
+        return new InterviewReadiness(POSTING_PUBLIC_ID, true, null, PostingAnalysisProgressStatus.COMPLETED,
+                false, 100L, job, role);
+    }
+
+    /** 흐름 서비스는 available·guidance만 봐야 하므로 진행 상태는 사유와 맞추지 않는다. */
+    private InterviewReadiness blocked(PostingAnalysisGuidanceType guidance) {
+        return new InterviewReadiness(POSTING_PUBLIC_ID, false, guidance, PostingAnalysisProgressStatus.NOT_STARTED,
+                false, null, null, null);
+    }
+
+    private InterviewQuestionRequestedData onlyQuestionRequest() {
+        ArgumentCaptor<EventEnvelope<?>> eventCaptor = ArgumentCaptor.forClass(EventEnvelope.class);
+        verify(domainEventPublisher).publishAfterCommit(eventCaptor.capture());
+        org.mockito.Mockito.verifyNoMoreInteractions(domainEventPublisher);
+        assertThat(eventCaptor.getValue().eventType()).isEqualTo(EventType.INTERVIEW_QUESTION_REQUESTED);
+        return (InterviewQuestionRequestedData) eventCaptor.getValue().data();
+    }
+
     private TechnicalSkillReport completedAnalysis() {
         return TechnicalSkillReport.builder()
                 .job("DEVELOPER")
@@ -1357,9 +1611,20 @@ class InterviewFlowServiceTest {
             InterviewSessionStatus status,
             List<InterviewTurnDTO> transcript
     ) {
+        return session(sessionId, applicant, null, status, transcript);
+    }
+
+    private InterviewSession session(
+            UUID sessionId,
+            Applicant applicant,
+            ApplicantJobPosting posting,
+            InterviewSessionStatus status,
+            List<InterviewTurnDTO> transcript
+    ) {
         return InterviewSession.builder()
                 .interviewSessionId(sessionId)
                 .applicant(applicant)
+                .jobPosting(posting)
                 .quarter("2026Q2")
                 .sessionStatus(status)
                 .transcript(transcript)

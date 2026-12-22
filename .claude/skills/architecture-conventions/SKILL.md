@@ -155,8 +155,8 @@ public class ApplicantService {
 ```
 
 - `interview`의 `InterviewReportService`는 `analysis`의 리포트 repository를 주입해 역량 리포트 응답을 조합한다.
-- `interview`의 `InterviewFlowService`는 `analysis`·`applicant`의 repository를 주입해 면접 질문
-  payload를 만든다.
+- `interview`의 `InterviewFlowService`는 `jobposting`의 `ApplicantJobPostingService`·`InterviewReadinessService`로
+  면접 가능 여부와 질문 payload의 job·role을 공고별 최초 성공 분석에서 얻는다. `analysis`의 repository는 리포트 저장에만 쓴다.
 
 ### 4.2 비동기 — RabbitMQ 도메인 이벤트
 

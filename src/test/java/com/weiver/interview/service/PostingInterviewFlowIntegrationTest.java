@@ -16,6 +16,7 @@ import com.weiver.applicant.dto.request.item.EducationItemRequestDTO;
 import com.weiver.applicant.dto.response.ResumeResponseDTO;
 import com.weiver.applicant.repository.ApplicantAnalysisSubmissionRepository;
 import com.weiver.applicant.repository.ApplicantRepository;
+import com.weiver.applicant.repository.ResumeRepository;
 import com.weiver.applicant.service.ApplicantAnalysisSnapshotService;
 import com.weiver.applicant.service.ApplicantAnalysisSubmissionService;
 import com.weiver.applicant.service.ApplicantProvider;
@@ -82,6 +83,7 @@ import com.weiver.interview.domain.InterviewSession;
 import com.weiver.interview.dto.request.InterviewStartRequest;
 import com.weiver.interview.dto.response.InterviewSessionDetailResponseDTO;
 import com.weiver.interview.dto.response.InterviewSessionSummaryResponseDTO;
+import com.weiver.interview.dto.response.InterviewTurnDTO;
 import com.weiver.interview.event.dto.InterviewQuestionGeneratedData;
 import com.weiver.interview.event.dto.InterviewReportCompletedData;
 import com.weiver.interview.event.dto.InterviewTranscriptSavedData;
@@ -105,12 +107,28 @@ import com.weiver.jobposting.event.handler.PostingJdAnalysisCompletedHandler;
 import com.weiver.jobposting.controller.PostingJdAnalysisController;
 import com.weiver.jobposting.dto.request.ApplicantJobPostingUpdateRequestDTO;
 import com.weiver.jobposting.dto.request.ApplicantJobPostingNoteRequestDTO;
+import com.weiver.jobposting.domain.ApplicantJobPosting;
+import com.weiver.jobposting.domain.PostingAnalysisAttempt;
+import com.weiver.jobposting.domain.PostingDocumentAnalysis;
+import com.weiver.jobposting.domain.PostingDocumentSubmission;
+import com.weiver.jobposting.domain.PostingJdAnalysis;
+import com.weiver.jobposting.event.dto.PostingDocumentAnalysisCompletedData;
+import com.weiver.jobposting.event.handler.PostingDocumentAnalysisCompletedHandler;
+import com.weiver.jobposting.repository.ApplicantJobPostingRepository;
+import com.weiver.jobposting.repository.PostingAnalysisAttemptRepository;
+import com.weiver.jobposting.repository.PostingDocumentAnalysisRepository;
+import com.weiver.jobposting.repository.PostingDocumentSubmissionRepository;
 import com.weiver.jobposting.repository.PostingJdAnalysisRepository;
+import com.weiver.jobposting.service.InterviewReadinessService;
+import com.weiver.jobposting.service.PostingDocumentAnalysisResultService;
 import com.weiver.portfolio.service.ApplicationPortfolioService;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
@@ -175,10 +193,14 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
  * 임시 PostgreSQL·Redis·RabbitMQ와 실제 HTTP·STOMP로 검증한다.
  * AI 회신 생성, S3와 TTS는 테스트 대역이다.
+ *
+ * <p>공고별 분석은 '분석하기' 요청 부분만 대역이다. 요청이 남겼을 행(제출본, JD·서류 분석, 시도)을 리포지토리로 직접 저장하고,
+ * 서류 분석 회신은 실제 RabbitMQ로 보내 운영 핸들러가 반영하게 한다. 그래서 공고 등록이 분석을 자동 요청하는지에 기대지 않는다.
  */
 @SpringBootTest(classes = PostingInterviewFlowIntegrationTest.TestConfig.class,
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
@@ -235,6 +257,8 @@ class PostingInterviewFlowIntegrationTest {
             PostingDocumentAnalysisRequestService.class, PostingDocumentSnapshotService.class,
             PostingDocumentSubmissionService.class, PostingAnalysisRequestService.class,
             ResumeService.class, ResumeItemService.class, ApplicantProvider.class, ApplicantJobPostingService.class, PostingEditLockService.class, PostingAnalysisAttemptService.class,
+            PostingDocumentAnalysisResultService.class, PostingDocumentAnalysisCompletedHandler.class,
+            InterviewReadinessService.class,
             ApplicantJobPostingEssayService.class, ApplicationPortfolioService.class, ApplicantAnalysisSubmissionService.class,
             ApplicantAnalysisSnapshotService.class, CulturefitAxisService.class, AiRoundtripMetrics.class,
             RabbitTopologyConfig.class, RabbitMessageConfig.class, DomainEventPublisher.class, DomainEventListener.class,
@@ -300,8 +324,20 @@ class PostingInterviewFlowIntegrationTest {
     @Autowired private InterviewSessionRepository sessionRepository;
     @Autowired private PostingJdAnalysisRepository jdAnalyses;
     @Autowired private PostingAnalysisRequestService analysisRequests;
+    @Autowired private ApplicantJobPostingRepository postingRepository;
+    @Autowired private ResumeRepository resumeRepository;
+    @Autowired private PostingDocumentSubmissionRepository documentSubmissions;
+    @Autowired private PostingDocumentAnalysisRepository documentAnalyses;
+    @Autowired private PostingAnalysisAttemptRepository attempts;
+    @Autowired private PostingDocumentAnalysisResultService documentResults;
     @Autowired private JdbcTemplate jdbcTemplate;
     @Autowired private PlatformTransactionManager transactionManager;
+
+    /** 같은 브로커를 쓰는 앞선 테스트의 요청이 남지 않게 한다. */
+    @BeforeEach
+    void purgeAiQueue() {
+        rabbit.execute(channel -> channel.queuePurge(rabbitProperties.aiQueue()));
+    }
 
     @Test
     @DisplayName("V5: 같은 구직자의 공고 A(2회)·B(1회) 면접이 공고별로 저장·조회되고, 질문부터 리포트까지 각 세션이 자기 리포트만 돌려준다")
@@ -309,6 +345,8 @@ class PostingInterviewFlowIntegrationTest {
         given(s3Service.privateUpload(any(), eq("portfolios"), anyString())).willReturn("portfolios/a.pdf");
         given(s3Service.resolveObjectLocation(anyString())).willAnswer(invocation ->
                 Optional.of(new S3ObjectLocation("test-private", invocation.getArgument(0))));
+
+        long sessionsBefore = sessionRepository.count();
 
         // given: 구직자와 공고 A·B, 공고 없는 기존 세션
         Applicant owner = applicantRepository.save(Applicant.builder().email("posting-owner@weiver.com").name("홍길동")
@@ -350,45 +388,16 @@ class PostingInterviewFlowIntegrationTest {
         assertThat(portfolios.findFile(ownerId, postingA)).isPresent();
         assertThat(portfolios.findFile(ownerId, postingB)).isEmpty();
 
-        // 지원자 분석 COMPLETED와 기술 리포트 완료 상태 준비(현재 시작 조건, 지원자 단위)
-        prepareCompletedApplicantAnalysis(owner);
-
         HttpHeaders applicantHeaders = loginAndRefresh(owner.getEmail());
         verifyJdAnalysis(owner, other, postingA, postingB, postingWithoutResume, applicantHeaders);
-        var frames = new LinkedBlockingQueue<JsonNode>();
-        var subscribed = new AtomicBoolean();
-        WebSocketStompClient client = new WebSocketStompClient(new StandardWebSocketClient());
-        var converter = new MappingJackson2MessageConverter();
-        converter.setObjectMapper(objectMapper);
-        client.setMessageConverter(converter);
-        client.start();
-        var connectHeaders = new StompHeaders();
-        connectHeaders.set(HttpHeaders.AUTHORIZATION, applicantHeaders.getFirst(HttpHeaders.AUTHORIZATION));
+        // 공고별 서류 분석 최초 성공(현재 시작 조건). 공고마다 직무가 다르다.
+        succeedAnalysis(postingA, "DEVELOPER", "BACKEND");
+        succeedAnalysis(postingB, "DEVELOPER", "FRONTEND");
+        Wire wire = connect(ownerId, applicantHeaders.getFirst(HttpHeaders.AUTHORIZATION));
+        StompSession websocket = wire.session();
+        LinkedBlockingQueue<JsonNode> frames = wire.frames();
 
         try {
-            StompSession websocket = client.connectAsync("ws://localhost:" + port + "/ws", new WebSocketHttpHeaders(), connectHeaders,
-                    new StompSessionHandlerAdapter() {}).get(10, TimeUnit.SECONDS);
-            websocket.subscribe("/user/queue/interviews", new StompFrameHandler() {
-                @Override
-                public Type getPayloadType(StompHeaders headers) {
-                    return JsonNode.class;
-                }
-
-                @Override
-                public void handleFrame(StompHeaders headers, Object payload) {
-                    JsonNode frame = (JsonNode) payload;
-                    if (frame.path("type").asText().equals("SUBSCRIPTION_CHECK")) {
-                        subscribed.set(true);
-                    } else {
-                        frames.add(frame);
-                    }
-                }
-            });
-            await().atMost(Duration.ofSeconds(5)).until(() -> {
-                stompMessages.convertAndSendToUser(ownerId, "/queue/interviews", Map.of("type", "SUBSCRIPTION_CHECK"));
-                return subscribed.get();
-            });
-
             // A에서 두 번, B에서 한 번 시작한다.
             UUID a1 = start(websocket, frames, postingA);
             UUID a2 = start(websocket, frames, postingA);
@@ -416,14 +425,14 @@ class PostingInterviewFlowIntegrationTest {
                     ErrorCode.JOB_POSTING_NOT_FOUND);
             assertBusiness(() -> history.listByPosting(other.getPublicId(), postingA), ErrorCode.JOB_POSTING_NOT_FOUND);
             assertBusiness(() -> history.getDetail(other.getPublicId(), a1), ErrorCode.INTERVIEW_SESSION_NOT_FOUND);
-            assertThat(sessionRepository.count()).isEqualTo(4);
+            assertThat(sessionRepository.count()).isEqualTo(sessionsBefore + 4);
 
             var firstRequests = new java.util.HashMap<UUID, JsonNode>();
             for (UUID sessionId : List.of(a1, a2, b1)) {
                 JsonNode request = nextRequest(EventType.INTERVIEW_QUESTION_REQUESTED, sessionId);
                 assertThat(request.at("/data/posting_public_id").asText()).isEqualTo(sessionId.equals(b1) ? postingB : postingA);
                 assertThat(request.at("/data/job").asText()).isEqualTo("DEVELOPER");
-                assertThat(request.at("/data/role").asText()).isEqualTo("BACKEND");
+                assertThat(request.at("/data/role").asText()).isEqualTo(sessionId.equals(b1) ? "FRONTEND" : "BACKEND");
                 firstRequests.put(sessionId, request);
             }
 
@@ -439,6 +448,8 @@ class PostingInterviewFlowIntegrationTest {
                 assertThat(frame(frames, "ANSWER_ACCEPTED").path("interview_session_id").asText()).isEqualTo(sessionId.toString());
                 var next = nextRequest(EventType.INTERVIEW_QUESTION_REQUESTED, sessionId);
                 assertThat(next.at("/data/posting_public_id")).isEqualTo(firstRequests.get(sessionId).at("/data/posting_public_id"));
+                assertThat(next.at("/data/job")).isEqualTo(firstRequests.get(sessionId).at("/data/job"));
+                assertThat(next.at("/data/role")).isEqualTo(firstRequests.get(sessionId).at("/data/role"));
                 reply(next, EventType.INTERVIEW_QUESTION_GENERATED,
                         new InterviewQuestionGeneratedData(applicantId, sessionId, "E_01_00", 2, "종료"));
                 assertThat(frame(frames, "INTERVIEW_FINISHED").path("interview_session_id").asText()).isEqualTo(sessionId.toString());
@@ -499,8 +510,276 @@ class PostingInterviewFlowIntegrationTest {
                     .containsExactlyInAnyOrder(b1, b2);
             websocket.disconnect();
         } finally {
-            client.stop();
+            wire.close();
         }
+    }
+
+    @Test
+    @DisplayName("#261: 공통 분석 이력이 없는 구직자도 JD INSUFFICIENT 뒤 서류에서 직무가 확정되면 포트폴리오 없이 시작한다")
+    void start_NewApplicantWithoutPortfolio_AfterInsufficientJd() throws Exception {
+        // given: JD 요청까지만 대역이고, JD 회신부터는 실제 이벤트로 잇는다.
+        Applicant applicant = newApplicant();
+        String posting = newPosting(applicant);
+        PostingJdAnalysis jd = requestJd(posting, null);
+        replyJd(applicant, posting, jd.getEventId(), Map.of("outcome", "SUCCEEDED", "jd_status", "INSUFFICIENT"));
+        JsonNode documentRequest = nextMessage(EventType.POSTING_DOCUMENT_ANALYSIS_REQUESTED);
+        assertThat(documentRequest.at("/data/posting_public_id").asText()).isEqualTo(posting);
+        replyDocument(posting, documentRequest.path("event_id").asText(), "DEVELOPER", "BACKEND", "none", null);
+        assertThat(count("applicant_analysis_submissions", applicant)).isZero();
+        assertThat(count("technical_skill_reports", applicant)).isZero();
+
+        // when
+        try (Wire wire = connect(applicant)) {
+            Rows before = rows();
+            UUID sessionId = start(wire.session(), wire.frames(), posting);
+
+            // then: 면접 질문 요청 하나만 나가고 분석 행은 늘지 않는다.
+            assertQuestionRequest(nextRequest(EventType.INTERVIEW_QUESTION_REQUESTED, sessionId), posting, "BACKEND");
+            assertAiQueueEmpty();
+            assertThat(rows()).isEqualTo(before.withSessions(1));
+        }
+    }
+
+    /** 시작할 수 없는 공고 상태. 메시지는 STOMP ERROR 프레임에 그대로 나가야 한다. */
+    enum BlockedState {
+        NOT_STARTED("공고 분석을 시작하지 않았습니다. 분석을 완료한 뒤 면접을 진행해 주세요."),
+        JD_IN_PROGRESS("공고 분석이 진행 중입니다. 분석이 끝난 뒤 면접을 진행해 주세요."),
+        JD_FAILED("공고 내용 분석에 실패했습니다. 분석을 다시 요청해 주세요."),
+        DOCUMENT_IN_PROGRESS("공고 분석이 진행 중입니다. 분석이 끝난 뒤 면접을 진행해 주세요."),
+        DOCUMENT_FAILED("지원 서류 분석에 실패했습니다. 분석을 다시 요청해 주세요."),
+        PORTFOLIO_FAILED("포트폴리오를 분석하지 못했습니다. 포트폴리오 파일을 확인한 뒤 분석을 다시 요청해 주세요."),
+        JOB_MISSING("지원 직군과 직무를 확인하지 못했습니다. 지원 서류를 보완한 뒤 분석을 다시 요청해 주세요."),
+        ROLE_MISSING("지원 직군과 직무를 확인하지 못했습니다. 지원 서류를 보완한 뒤 분석을 다시 요청해 주세요.");
+
+        private final String message;
+
+        BlockedState(String message) {
+            this.message = message;
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(BlockedState.class)
+    @DisplayName("#261: 공고 분석이 끝나지 않은 상태면 공통 분석이 완료돼 있어도 사유를 알리고 부수 효과 없이 거절한다")
+    void start_RejectsWhenPostingAnalysisIsNotReady(BlockedState state) throws Exception {
+        // given: 공통 분석은 성공해 있다. 옛 기준이라면 시작되는 상황이다.
+        Applicant applicant = newApplicant();
+        prepareCompletedApplicantAnalysis(applicant);
+        String posting = newPosting(applicant);
+        prepare(applicant, posting, state);
+
+        // when & then
+        try (Wire wire = connect(applicant)) {
+            assertStartRejected(wire, posting, "APPLICANT_ANALYSIS_NOT_COMPLETED", state.message);
+        }
+    }
+
+    @Test
+    @DisplayName("#261: 타인 공고, 없는 공고, 이력서 없는 공고는 부수 효과 없이 거절한다")
+    void start_RejectsForeignMissingAndResumelessPosting() throws Exception {
+        // given
+        Applicant applicant = newApplicant();
+        Applicant other = newApplicant();
+        String foreign = newPosting(other);
+        succeedAnalysis(foreign, "DEVELOPER", "BACKEND");
+        String withoutResume = savePosting(applicant);
+
+        // when & then
+        try (Wire wire = connect(applicant)) {
+            for (String posting : List.of(foreign, UUID.randomUUID().toString())) {
+                assertStartRejected(wire, posting, "JOB_POSTING_NOT_FOUND", ErrorCode.JOB_POSTING_NOT_FOUND.defaultMessage);
+            }
+            assertStartRejected(wire, withoutResume, "RESUME_NOT_FOUND", ErrorCode.RESUME_NOT_FOUND.defaultMessage);
+        }
+    }
+
+    @Test
+    @DisplayName("#261: 서류 분석이 실패하면 거절하고, 재시도가 성공하면 그 결과로 시작한다")
+    void start_AllowsAfterDocumentRetrySucceeds() throws Exception {
+        // given
+        Applicant applicant = newApplicant();
+        String posting = newPosting(applicant);
+        failDocument(posting, requestDocument(posting, null));
+
+        try (Wire wire = connect(applicant)) {
+            assertStartRejected(wire, posting, "APPLICANT_ANALYSIS_NOT_COMPLETED", BlockedState.DOCUMENT_FAILED.message);
+
+            // when: 재시도 요청은 대역, 회신은 실제 이벤트다.
+            String retryId = UUID.randomUUID().toString();
+            inTransaction(() -> attempts.save(PostingAnalysisAttempt.retry(
+                    currentDocument(posting), retryId, OffsetDateTime.now())));
+            assertStartRejected(wire, posting, "APPLICANT_ANALYSIS_NOT_COMPLETED",
+                    BlockedState.DOCUMENT_IN_PROGRESS.message);
+            replyDocument(posting, retryId, "DEVELOPER", "FRONTEND", "none", null);
+
+            // then
+            UUID sessionId = start(wire.session(), wire.frames(), posting);
+            assertQuestionRequest(nextRequest(EventType.INTERVIEW_QUESTION_REQUESTED, sessionId), posting, "FRONTEND");
+            assertAiQueueEmpty();
+        }
+    }
+
+    @Test
+    @DisplayName("#261: 분석 성공 1회로 같은 공고에서 두 번 면접하면 세션·리포트가 독립이고 첫 리포트와 분석 이력은 그대로다")
+    void repeatedInterviews_ReuseAnalysisAndKeepReportsIndependent() throws Exception {
+        // given
+        Applicant applicant = newApplicant();
+        String ownerId = applicant.getPublicId();
+        String posting = newPosting(applicant);
+        succeedAnalysis(posting, "DEVELOPER", "BACKEND");
+
+        try (Wire wire = connect(applicant)) {
+            Rows before = rows();
+
+            // when: 1회차
+            UUID first = start(wire.session(), wire.frames(), posting);
+            finishInterview(wire, applicant, first, posting, "BACKEND", 2);
+            InterviewSessionDetailResponseDTO firstDetail = history.getDetail(ownerId, first);
+            Map<String, Object> firstReport = reportRow(first);
+
+            // when: 2회차
+            UUID second = start(wire.session(), wire.frames(), posting);
+            finishInterview(wire, applicant, second, posting, "BACKEND", 5);
+
+            // then
+            assertThat(second).isNotEqualTo(first);
+            assertThat(reportRow(second).get("report_id")).isNotEqualTo(firstReport.get("report_id"));
+            assertThat(logicScore(second, ownerId)).isEqualTo(5);
+            assertThat(logicScore(first, ownerId)).isEqualTo(2);
+            assertThat(reportRow(first)).isEqualTo(firstReport);
+            assertThat(history.getDetail(ownerId, first)).usingRecursiveComparison().isEqualTo(firstDetail);
+            assertThat(rows()).isEqualTo(before.withSessions(2));
+            assertAiQueueEmpty();
+        }
+    }
+
+    @Test
+    @DisplayName("#261: 공통 분석이 없는 구직자의 면접 스킬 태그가 리포트 상세에 나온다")
+    void report_KeepsSkillTagsForApplicantWithoutCommonAnalysis() throws Exception {
+        // given
+        Applicant applicant = newApplicant();
+        String posting = newPosting(applicant);
+        succeedAnalysis(posting, "DEVELOPER", "BACKEND");
+        assertThat(count("technical_skill_reports", applicant)).isZero();
+
+        // when
+        UUID sessionId;
+        try (Wire wire = connect(applicant)) {
+            sessionId = start(wire.session(), wire.frames(), posting);
+            finishInterview(wire, applicant, sessionId, posting, "BACKEND", 3);
+        }
+
+        // then
+        var headers = new HttpHeaders();
+        headers.setBearerAuth(tokens.createAccessToken(applicant.getPublicId(), UserRole.APPLICANT, 0));
+        assertThat(get(headers, "/api/interviews/" + sessionId + "/report").at("/skill_fit/skill_tags"))
+                .extracting(JsonNode::asText).containsExactly("Spring");
+        assertThat(jdbcTemplate.queryForMap("select job, role from technical_skill_reports where applicant_id = ?",
+                applicant.getApplicantId())).containsEntry("job", null).containsEntry("role", null);
+    }
+
+    @Test
+    @DisplayName("#261: 서류 성공 반영이 공고를 잠그고 있으면 면접 시작은 커밋을 기다렸다가 그 성공 결과로 시작한다")
+    void start_WaitsForPostingLockAndUsesCommittedSuccess() throws Exception {
+        // given: 서류 분석 진행 중. 잠그지 않고 읽으면 '진행 중'으로 거절될 상태다.
+        Applicant applicant = newApplicant();
+        String posting = newPosting(applicant);
+        String eventId = requestDocument(posting, null);
+
+        try (Wire wire = connect(applicant)) {
+            inTransaction(() -> {
+                // 회신 처리와 같은 서비스가 공고를 잠그고 성공을 반영한다. 아직 커밋하지 않는다.
+                documentResults.complete(eventId, new PostingDocumentAnalysisCompletedData(applicant.getApplicantId(),
+                        posting, 1, 1, PostingDocumentAnalysisCompletedData.Outcome.SUCCEEDED, null,
+                        PostingJdAnalysis.JdStatus.INSUFFICIENT, "DEVELOPER", "FRONTEND", "none", null));
+                Integer lockHolder = jdbcTemplate.queryForObject("select pg_backend_pid()", Integer.class);
+
+                // when
+                wire.session().send("/app/interviews/start",
+                        Map.of("interview_type", "TECHNICAL", "posting_public_id", posting));
+
+                // then: 시작 요청이 이 트랜잭션의 공고 잠금을 기다린다.
+                // Awaitility의 별도 스레드라 다른 연결로 조회한다(같은 트랜잭션에서는 pg_stat_activity가 갱신되지 않는다).
+                await().atMost(Duration.ofSeconds(10)).until(() -> jdbcTemplate.queryForObject("""
+                        select count(*) from pg_stat_activity
+                        where wait_event_type = 'Lock' and ? = any(pg_blocking_pids(pid))
+                          and query like '%applicant_job_postings%'
+                        """, Integer.class, lockHolder) == 1);
+                assertThat(wire.frames()).isEmpty();
+            });
+
+            // then: 커밋된 성공 결과로 시작한다.
+            UUID sessionId = started(wire.frames());
+            assertQuestionRequest(nextRequest(EventType.INTERVIEW_QUESTION_REQUESTED, sessionId), posting, "FRONTEND");
+            assertAiQueueEmpty();
+        }
+    }
+
+    @Test
+    @DisplayName("#261: 진행 중 마스터 이력서·공통 리포트·다른 공고 분석이 바뀌고 답변에 다른 공고 ID가 와도 세션 공고의 값을 끝까지 쓴다")
+    void session_KeepsItsPostingAnalysisUntilReport() throws Exception {
+        // given
+        Applicant applicant = newApplicant();
+        prepareCompletedApplicantAnalysis(applicant);
+        String postingA = newPosting(applicant);
+        String postingB = newPosting(applicant);
+        succeedAnalysis(postingA, "DEVELOPER", "BACKEND");
+
+        try (Wire wire = connect(applicant)) {
+            UUID a = start(wire.session(), wire.frames(), postingA);
+            JsonNode request = nextRequest(EventType.INTERVIEW_QUESTION_REQUESTED, a);
+            assertQuestionRequest(request, postingA, "BACKEND");
+
+            // when: 진행 중에 다른 근거가 모두 바뀐다.
+            resumeItems.addEducation(ResumeScope.master(applicant.getPublicId()), education("바뀐 대학교"));
+            jdbcTemplate.update("update technical_skill_reports set job = 'DESIGNER', role = 'UX' where applicant_id = ?",
+                    applicant.getApplicantId());
+            succeedAnalysis(postingB, "DEVELOPER", "FRONTEND");
+
+            // then: 후속 질문 2회와 리포트 요청
+            for (int sequence = 1; sequence <= 2; sequence++) {
+                request = answer(wire, applicant, a, request, sequence, Map.of("posting_public_id", postingB));
+                assertQuestionRequest(request, postingA, "BACKEND");
+                assertThat(request.at("/data/sequence").asInt()).isEqualTo(sequence + 1);
+            }
+            completeReport(wire, applicant, a, request, 3, postingA, 4);
+
+            UUID b = start(wire.session(), wire.frames(), postingB);
+            assertQuestionRequest(nextRequest(EventType.INTERVIEW_QUESTION_REQUESTED, b), postingB, "FRONTEND");
+            assertAiQueueEmpty();
+        }
+    }
+
+    @Test
+    @DisplayName("#261: 공고 없는 과거 세션과 인정된 성공이 없는 세션의 후속 질문은 거절하고 답변도 저장하지 않으며 과거 기록은 조회된다")
+    void answer_RejectsSessionWithoutUsableAnalysis() throws Exception {
+        // given: 공통 분석은 성공해 있어도 근거로 쓰지 않는다.
+        Applicant applicant = newApplicant();
+        prepareCompletedApplicantAnalysis(applicant);
+        String posting = newPosting(applicant);
+        UUID withoutPosting = saveQuestionReadySession(applicant, null);
+        UUID withoutSuccess = saveQuestionReadySession(applicant, posting);
+
+        try (Wire wire = connect(applicant)) {
+            Map<UUID, String> messages = new LinkedHashMap<>();
+            messages.put(withoutPosting, "지원 공고가 연결되지 않은 면접은 이어서 진행할 수 없습니다. 공고를 선택해 새 면접을 시작해 주세요.");
+            messages.put(withoutSuccess, BlockedState.NOT_STARTED.message);
+            for (var entry : messages.entrySet()) {
+                // when
+                wire.session().send("/app/interviews/" + entry.getKey() + "/answers",
+                        Map.of("question_code", "S_01_00", "sequence", 1, "answer", "답변"));
+
+                // then
+                JsonNode error = frame(wire.frames(), "ERROR");
+                assertThat(error.path("error_code").asText()).isEqualTo("APPLICANT_ANALYSIS_NOT_COMPLETED");
+                assertThat(error.path("message").asText()).isEqualTo(entry.getValue());
+                InterviewSession session = sessionRepository.findByInterviewSessionId(entry.getKey()).orElseThrow();
+                assertThat(session.getSessionStatus()).isEqualTo(InterviewSessionStatus.QUESTION_READY);
+                assertThat(session.getTranscript().get(0).answer()).isNull();
+            }
+            assertAiQueueEmpty();
+        }
+        assertThat(history.getDetail(applicant.getPublicId(), withoutPosting).postingPublicId()).isNull();
     }
 
     @Test
@@ -587,7 +866,14 @@ class PostingInterviewFlowIntegrationTest {
     private UUID start(StompSession websocket, LinkedBlockingQueue<JsonNode> frames, String postingPublicId)
             throws InterruptedException {
         websocket.send("/app/interviews/start", Map.of("interview_type", "TECHNICAL", "posting_public_id", postingPublicId));
-        return UUID.fromString(frame(frames, "SESSION_STARTED").path("interview_session_id").asText());
+        return started(frames);
+    }
+
+    /** 공통 분석 발행부는 목이라 AI 큐에 남지 않으므로 호출 여부로 확인한다. */
+    private UUID started(LinkedBlockingQueue<JsonNode> frames) throws InterruptedException {
+        UUID sessionId = UUID.fromString(frame(frames, "SESSION_STARTED").path("interview_session_id").asText());
+        verifyNoInteractions(applicantAnalysisEventService);
+        return sessionId;
     }
 
     private JsonNode frame(LinkedBlockingQueue<JsonNode> frames, String type) throws InterruptedException {
@@ -698,10 +984,7 @@ class PostingInterviewFlowIntegrationTest {
     }
 
     private JsonNode nextRequest(EventType type, UUID sessionId) throws Exception {
-        var message = rabbit.receive(rabbitProperties.aiQueue(), 10_000);
-        assertThat(message).as(type.name()).isNotNull();
-        JsonNode body = objectMapper.readTree(message.getBody());
-        assertThat(body.path("event_type").asText()).isEqualTo(type.name());
+        JsonNode body = nextMessage(type);
         assertThat(body.at("/data/interview_session_id").asText()).isEqualTo(sessionId.toString());
         return body;
     }
@@ -711,6 +994,360 @@ class PostingInterviewFlowIntegrationTest {
         rabbit.convertAndSend(rabbitProperties.domainExchange(), EventRoutingKeys.from(type), envelope);
     }
 
+    @Test
+    @DisplayName("병합 시험: 실제 분석하기 1회로 두 번 면접하고 추가 분석은 0회다")
+    void mergeCheck_RealAnalysisButtonThenTwoInterviews() throws Exception {
+        Applicant applicant = newApplicant();
+        String user = applicant.getPublicId();
+        String posting = postings.create(user, postingRequest("실제 버튼")).postingPublicId();
+        resumes.createApplicationResume(user, posting, new ResumeCreateRequestDTO(ResumeSource.EMPTY));
+        essays.saveFinal(user, posting, essay("동기"));
+        assertAiQueueEmpty();
+        try (Wire wire = connect(applicant)) {
+            assertStartRejected(wire, posting, "APPLICANT_ANALYSIS_NOT_COMPLETED", BlockedState.NOT_STARTED.message);
+            analysisRequests.request(user, posting);
+            JsonNode jd = nextJd(posting);
+            assertStartRejected(wire, posting, "APPLICANT_ANALYSIS_NOT_COMPLETED", BlockedState.JD_IN_PROGRESS.message);
+            replyJd(applicant, posting, jd.path("event_id").asText(),
+                    Map.of("outcome", "SUCCEEDED", "jd_status", "INSUFFICIENT"));
+            JsonNode document = nextMessage(EventType.POSTING_DOCUMENT_ANALYSIS_REQUESTED);
+            assertStartRejected(wire, posting, "APPLICANT_ANALYSIS_NOT_COMPLETED", BlockedState.DOCUMENT_IN_PROGRESS.message);
+            failDocument(posting, document.path("event_id").asText());
+            assertStartRejected(wire, posting, "APPLICANT_ANALYSIS_NOT_COMPLETED", BlockedState.DOCUMENT_FAILED.message);
+            analysisRequests.request(user, posting);
+            JsonNode retried = nextMessage(EventType.POSTING_DOCUMENT_ANALYSIS_REQUESTED);
+            replyDocument(posting, retried.path("event_id").asText(), "DEVELOPER", "BACKEND", "none", null);
+            Rows before = rows();
+            UUID first = start(wire.session(), wire.frames(), posting);
+            finishInterview(wire, applicant, first, posting, "BACKEND", 2);
+            UUID second = start(wire.session(), wire.frames(), posting);
+            finishInterview(wire, applicant, second, posting, "BACKEND", 5);
+            assertThat(logicScore(first, user)).isEqualTo(2);
+            assertThat(logicScore(second, user)).isEqualTo(5);
+            assertThat(rows()).isEqualTo(before.withSessions(2));
+            assertAiQueueEmpty();
+        }
+    }
+
+    // ===================== 공고별 분석 준비 =====================
+
+    private Applicant newApplicant() {
+        return applicantRepository.save(Applicant.builder()
+                .email(UUID.randomUUID() + "@weiver.com").name("홍길동").status(ApplicantStatus.ACTIVE).build());
+    }
+
+    /** 공고 등록 서비스는 버전에 따라 JD 분석을 자동 요청하므로 리포지토리로 저장한다. */
+    private String savePosting(Applicant applicant) {
+        return postingRepository.save(ApplicantJobPosting.builder().applicant(applicant)
+                .companyName("회사").positionName("직무").description("본문").build()).getPublicId();
+    }
+
+    /** 공고별 이력서까지 있는 공고. */
+    private String newPosting(Applicant applicant) {
+        String posting = savePosting(applicant);
+        inTransaction(() -> resumeRepository.save(Resume.application(applicant, posting(posting))));
+        return posting;
+    }
+
+    private ApplicantJobPosting posting(String postingPublicId) {
+        return postingRepository.findById(postingIdOf(postingPublicId)).orElseThrow();
+    }
+
+    private void prepare(Applicant applicant, String posting, BlockedState state) throws Exception {
+        switch (state) {
+            case NOT_STARTED -> { }
+            case JD_IN_PROGRESS -> requestJd(posting, null);
+            case JD_FAILED -> {
+                PostingJdAnalysis jd = requestJd(posting, null);
+                replyJd(applicant, posting, jd.getEventId(), Map.of("outcome", "FAILED",
+                        "error", Map.of("stage", "JD", "code", "INTERNAL")));
+            }
+            case DOCUMENT_IN_PROGRESS -> requestDocument(posting, null);
+            case DOCUMENT_FAILED -> failDocument(posting, requestDocument(posting, null));
+            case PORTFOLIO_FAILED -> replyDocument(posting, requestDocument(posting, "portfolios/a.pdf"),
+                    "DEVELOPER", "BACKEND", "unavailable", "FILE_ERROR");
+            case JOB_MISSING -> replyDocument(posting, requestDocument(posting, null), null, "BACKEND", "none", null);
+            case ROLE_MISSING -> replyDocument(posting, requestDocument(posting, null), "DEVELOPER", " ", "none", null);
+        }
+    }
+
+    /** '분석하기' 대역: 제출본, JD 요청 행, JD 시도를 저장한다. 실제 요청 이벤트는 발행하지 않는다. */
+    private PostingJdAnalysis requestJd(String postingPublicId, String portfolioKey) {
+        return new TransactionTemplate(transactionManager).execute(status -> {
+            ApplicantJobPosting posting = posting(postingPublicId);
+            PostingDocumentSubmission submission = submission(posting, portfolioKey);
+            PostingJdAnalysis jd = jdAnalyses.save(new PostingJdAnalysis(
+                    posting, posting.getJdVersion(), UUID.randomUUID().toString(), OffsetDateTime.now()));
+            attempts.save(PostingAnalysisAttempt.first(jd, submission));
+            return jd;
+        });
+    }
+
+    /**
+     * 서류 분석 요청까지의 대역. 현재 JD 버전을 직접 성공시키고 서류 요청 행과 시도를 저장한다.
+     * JD 회신을 실제 이벤트로 보내면 서버가 서류 분석을 스스로 요청하므로 여기서는 보내지 않는다.
+     *
+     * @return 회신의 correlation_id로 쓸 요청 event_id
+     */
+    private String requestDocument(String postingPublicId, String portfolioKey) {
+        return new TransactionTemplate(transactionManager).execute(status -> {
+            ApplicantJobPosting posting = posting(postingPublicId);
+            Long postingId = posting.getJobPostingId();
+            PostingDocumentSubmission submission = submission(posting, portfolioKey);
+            PostingJdAnalysis jd = jdAnalyses.findByPosting_JobPostingIdAndJdVersion(postingId, posting.getJdVersion())
+                    .orElseGet(() -> requestJd(postingPublicId, portfolioKey));
+            if (jd.getStatus() == PostingJdAnalysis.Status.REQUESTED) {
+                boolean first = attempts.findByPostingIdAndStageAndAcceptedTrue(postingId, PostingAnalysisAttempt.Stage.JD)
+                        .isEmpty();
+                jd.succeed(PostingJdAnalysis.JdStatus.INSUFFICIENT, null);
+                attempts.findByEventId(jd.getEventId()).orElseThrow().finishJd(first);
+            }
+            return documentAnalyses.findByJobPosting_JobPostingIdAndJdVersionAndSubmissionVersion(
+                            postingId, jd.getJdVersion(), submission.getSubmissionVersion())
+                    .orElseGet(() -> {
+                        PostingDocumentAnalysis document = documentAnalyses.save(PostingDocumentAnalysis.request(
+                                submission, jd, UUID.randomUUID().toString(), OffsetDateTime.now()));
+                        attempts.save(PostingAnalysisAttempt.first(document));
+                        return document;
+                    }).getEventId();
+        });
+    }
+
+    private PostingDocumentSubmission submission(ApplicantJobPosting posting, String portfolioKey) {
+        return documentSubmissions.findTopByJobPosting_JobPostingIdOrderBySubmissionVersionDesc(posting.getJobPostingId())
+                .orElseGet(() -> documentSubmissions.save(PostingDocumentSubmission.submit(posting, 1,
+                        Map.of("educations", List.of(), "experiences", List.of(), "certifications", List.of(),
+                                "awards", List.of(), "essay", List.of()),
+                        "hash", portfolioKey, OffsetDateTime.now())));
+    }
+
+    private void succeedAnalysis(String posting, String job, String role) {
+        String eventId = requestDocument(posting, null);
+        boolean attached = documentSubmissions.findTopByJobPosting_JobPostingIdOrderBySubmissionVersionDesc(postingIdOf(posting))
+                .orElseThrow().getPortfolioFileKey() != null;
+        replyDocument(posting, eventId, job, role, attached ? "pdf" : "none", null);
+    }
+
+    private PostingDocumentAnalysis currentDocument(String posting) {
+        return documentAnalyses.findFirstByJobPosting_JobPostingIdOrderByDocumentAnalysisIdDesc(postingIdOf(posting))
+                .orElseThrow();
+    }
+
+    private void replyJd(Applicant applicant, String posting, String eventId, Map<String, Object> outcome) {
+        Map<String, Object> data = new HashMap<>(outcome);
+        data.put("applicant_id", applicant.getApplicantId());
+        data.put("posting_public_id", posting);
+        sendResult(EventType.POSTING_JD_ANALYSIS_COMPLETED, data, eventId);
+        awaitFinished(eventId);
+    }
+
+    /** AI의 서류 분석 성공 회신. 인정할지는 서버가 판단한다. */
+    private void replyDocument(String posting, String eventId, String job, String role,
+                               String portfolioStatus, String portfolioIssue) {
+        sendDocument(posting, eventId, PostingDocumentAnalysisCompletedData.Outcome.SUCCEEDED, null, job, role,
+                portfolioStatus, portfolioIssue);
+    }
+
+    private void failDocument(String posting, String eventId) {
+        sendDocument(posting, eventId, PostingDocumentAnalysisCompletedData.Outcome.FAILED,
+                new PostingDocumentAnalysisCompletedData.Failure("DOCUMENT_ANALYSIS", "INTERNAL"), null, null, null, null);
+    }
+
+    private void sendDocument(String posting, String eventId, PostingDocumentAnalysisCompletedData.Outcome outcome,
+                              PostingDocumentAnalysisCompletedData.Failure error, String job, String role,
+                              String portfolioStatus, String portfolioIssue) {
+        PostingAnalysisAttempt attempt = attempts.findByEventId(eventId).orElseThrow();
+        Long applicantId = jdbcTemplate.queryForObject(
+                "SELECT applicant_id FROM applicant_job_postings WHERE public_id = ?", Long.class, posting);
+        sendResult(EventType.POSTING_DOCUMENT_ANALYSIS_COMPLETED, new PostingDocumentAnalysisCompletedData(
+                applicantId, posting, attempt.getJdVersion(), attempt.getSubmissionVersion(), outcome, error,
+                PostingJdAnalysis.JdStatus.INSUFFICIENT, job, role, portfolioStatus, portfolioIssue), eventId);
+        awaitFinished(eventId);
+    }
+
+    private void sendResult(EventType type, Object data, String correlationId) {
+        rabbit.convertAndSend(rabbitProperties.domainExchange(), EventRoutingKeys.from(type),
+                EventEnvelope.result(type, data, UUID.randomUUID().toString(), correlationId));
+    }
+
+    /** 운영 핸들러가 회신을 반영해 시도가 끝날 때까지 기다린다. */
+    private void awaitFinished(String eventId) {
+        await().atMost(Duration.ofSeconds(10)).until(() ->
+                attempts.findByEventId(eventId).orElseThrow().getStatus() != PostingAnalysisAttempt.Status.REQUESTED);
+    }
+
+    private void inTransaction(Runnable action) {
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> action.run());
+    }
+
+    private UUID saveQuestionReadySession(Applicant applicant, String postingPublicId) {
+        return sessionRepository.save(InterviewSession.builder().applicant(applicant)
+                .jobPosting(postingPublicId == null ? null : posting(postingPublicId))
+                .quarter("2026Q2").sessionStatus(InterviewSessionStatus.QUESTION_READY)
+                .transcript(List.of(InterviewTurnDTO.questionOnly("S_01_00", 1, "첫 질문"))).build())
+                .getInterviewSessionId();
+    }
+
+    // ===================== 면접 진행과 단언 =====================
+
+    /** 인증한 STOMP 연결 하나와 그 연결이 받은 면접 메시지. */
+    private record Wire(WebSocketStompClient client, StompSession session, LinkedBlockingQueue<JsonNode> frames)
+            implements AutoCloseable {
+        @Override
+        public void close() {
+            client.stop();
+        }
+    }
+
+    private Wire connect(Applicant applicant) throws Exception {
+        String token = tokens.createAccessToken(applicant.getPublicId(), UserRole.APPLICANT, 0);
+        return connect(applicant.getPublicId(), "Bearer " + token);
+    }
+
+    private Wire connect(String applicantPublicId, String authorization) throws Exception {
+        var frames = new LinkedBlockingQueue<JsonNode>();
+        var subscribed = new AtomicBoolean();
+        WebSocketStompClient client = new WebSocketStompClient(new StandardWebSocketClient());
+        var converter = new MappingJackson2MessageConverter();
+        converter.setObjectMapper(objectMapper);
+        client.setMessageConverter(converter);
+        client.start();
+        var connectHeaders = new StompHeaders();
+        connectHeaders.set(HttpHeaders.AUTHORIZATION, authorization);
+        try {
+            StompSession websocket = client.connectAsync("ws://localhost:" + port + "/ws", new WebSocketHttpHeaders(), connectHeaders,
+                    new StompSessionHandlerAdapter() {}).get(10, TimeUnit.SECONDS);
+            websocket.subscribe("/user/queue/interviews", new StompFrameHandler() {
+                @Override
+                public Type getPayloadType(StompHeaders headers) {
+                    return JsonNode.class;
+                }
+
+                @Override
+                public void handleFrame(StompHeaders headers, Object payload) {
+                    JsonNode frame = (JsonNode) payload;
+                    if (frame.path("type").asText().equals("SUBSCRIPTION_CHECK")) {
+                        subscribed.set(true);
+                    } else {
+                        frames.add(frame);
+                    }
+                }
+            });
+            await().atMost(Duration.ofSeconds(5)).until(() -> {
+                stompMessages.convertAndSendToUser(applicantPublicId, "/queue/interviews", Map.of("type", "SUBSCRIPTION_CHECK"));
+                return subscribed.get();
+            });
+            return new Wire(client, websocket, frames);
+        } catch (Exception | Error e) {
+            client.stop();
+            throw e;
+        }
+    }
+
+    /** 면접·분석 관련 전체 행 수. 시작 거절과 반복 면접의 부수 효과를 확인한다. */
+    private record Rows(long sessions, long jdAnalyses, long documentAnalyses, long attempts, long submissions,
+                        long applicantSubmissions) {
+        Rows withSessions(int added) {
+            return new Rows(sessions + added, jdAnalyses, documentAnalyses, attempts, submissions, applicantSubmissions);
+        }
+    }
+
+    private Rows rows() {
+        return new Rows(sessionRepository.count(), jdAnalyses.count(), documentAnalyses.count(), attempts.count(),
+                documentSubmissions.count(), submissionRepository.count());
+    }
+
+    private long count(String table, Applicant applicant) {
+        return jdbcTemplate.queryForObject("select count(*) from " + table + " where applicant_id = ?", Long.class,
+                applicant.getApplicantId());
+    }
+
+    /** 발행은 커밋 직후 확인(confirm)까지 끝난 뒤 응답 프레임이 나가므로 짧게만 기다린다. */
+    private void assertAiQueueEmpty() {
+        assertThat(rabbit.receive(rabbitProperties.aiQueue(), 300)).isNull();
+    }
+
+    private void assertStartRejected(Wire wire, String posting, String errorCode, String message) throws Exception {
+        Rows before = rows();
+        wire.session().send("/app/interviews/start", Map.of("interview_type", "TECHNICAL", "posting_public_id", posting));
+        JsonNode error = frame(wire.frames(), "ERROR");
+        assertThat(error.path("error_code").asText()).isEqualTo(errorCode);
+        assertThat(error.path("message").asText()).isEqualTo(message);
+        assertThat(error.path("interview_session_id").isNull()).isTrue();
+        assertThat(rows()).isEqualTo(before);
+        assertAiQueueEmpty();
+        verifyNoInteractions(applicantAnalysisEventService);
+    }
+
+    private void assertQuestionRequest(JsonNode request, String posting, String role) {
+        assertThat(request.at("/data/posting_public_id").asText()).isEqualTo(posting);
+        assertThat(request.at("/data/job").asText()).isEqualTo("DEVELOPER");
+        assertThat(request.at("/data/role").asText()).isEqualTo(role);
+    }
+
+    private JsonNode nextMessage(EventType type) throws Exception {
+        var message = rabbit.receive(rabbitProperties.aiQueue(), 10_000);
+        assertThat(message).as(type.name()).isNotNull();
+        JsonNode body = objectMapper.readTree(message.getBody());
+        assertThat(body.path("event_type").asText()).isEqualTo(type.name());
+        return body;
+    }
+
+    /** 질문을 회신하고 답변을 보낸 뒤 다음 질문 요청을 돌려준다. extra는 답변 프레임에 덧붙일 임의 필드다. */
+    private JsonNode answer(Wire wire, Applicant applicant, UUID sessionId, JsonNode request, int sequence,
+                            Map<String, Object> extra) throws Exception {
+        String code = "S_0" + sequence + "_00";
+        reply(request, EventType.INTERVIEW_QUESTION_GENERATED, new InterviewQuestionGeneratedData(
+                applicant.getApplicantId(), sessionId, code, sequence, "질문 " + sequence));
+        frame(wire.frames(), "QUESTION_READY");
+        Map<String, Object> body = new HashMap<>(extra);
+        body.putAll(Map.of("question_code", code, "sequence", sequence, "answer", "답변 " + sequence));
+        wire.session().send("/app/interviews/" + sessionId + "/answers", body);
+        frame(wire.frames(), "ANSWER_ACCEPTED");
+        return nextRequest(EventType.INTERVIEW_QUESTION_REQUESTED, sessionId);
+    }
+
+    /** 시작 직후의 세션을 질문 1개로 끝내고 리포트까지 완료한다. */
+    private void finishInterview(Wire wire, Applicant applicant, UUID sessionId, String posting, String role, int score)
+            throws Exception {
+        JsonNode request = nextRequest(EventType.INTERVIEW_QUESTION_REQUESTED, sessionId);
+        assertQuestionRequest(request, posting, role);
+        request = answer(wire, applicant, sessionId, request, 1, Map.of());
+        assertQuestionRequest(request, posting, role);
+        completeReport(wire, applicant, sessionId, request, 2, posting, score);
+    }
+
+    /** 종료 질문부터 리포트 완료까지 진행한다. 제출은 HTTP와 같은 서비스 메서드로 한다. */
+    private void completeReport(Wire wire, Applicant applicant, UUID sessionId, JsonNode request, int endSequence,
+                                String posting, int score) throws Exception {
+        Long applicantId = applicant.getApplicantId();
+        reply(request, EventType.INTERVIEW_QUESTION_GENERATED,
+                new InterviewQuestionGeneratedData(applicantId, sessionId, "E_01_00", endSequence, "종료"));
+        frame(wire.frames(), "INTERVIEW_FINISHED");
+        flow.requestAnalysis(sessionId, applicant.getPublicId());
+        reply(nextRequest(EventType.INTERVIEW_TRANSCRIPT_SAVE_REQUESTED, sessionId), EventType.INTERVIEW_TRANSCRIPT_SAVED,
+                new InterviewTranscriptSavedData(applicantId, sessionId, true));
+        JsonNode reportRequest = nextRequest(EventType.INTERVIEW_REPORT_REQUESTED, sessionId);
+        assertThat(reportRequest.at("/data/posting_public_id").asText()).isEqualTo(posting);
+        reply(reportRequest, EventType.INTERVIEW_REPORT_COMPLETED, new InterviewReportCompletedData(applicantId, sessionId,
+                "홍길동", List.of("Spring"), List.of(), evaluation(score), CULTUREFIT, null));
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                assertThat(history.getDetail(applicant.getPublicId(), sessionId).status()).isEqualTo("REPORT_COMPLETED"));
+    }
+
+    private Map<String, Object> reportRow(UUID sessionId) {
+        return jdbcTemplate.queryForMap("""
+                select report_id, skill_analysis::text as skill, culture_analysis::text as culture, update_time
+                from detail_analysis_reports where interview_session_id = ?
+                """, sessionId);
+    }
+
+    private int logicScore(UUID sessionId, String ownerId) {
+        Map<?, ?> criteria = (Map<?, ?>) history.getDetail(ownerId, sessionId).report().skillAnalysis().get("criteria_summary");
+        return ((Number) ((Map<?, ?>) criteria.get("logic")).get("score")).intValue();
+    }
+
+    /** 옛 시작 조건이던 지원자 공통 분석 완료 상태. 이제 면접 시작에 영향이 없어야 한다. */
     private void prepareCompletedApplicantAnalysis(Applicant owner) {
         new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
             Applicant managed = applicantRepository.findById(owner.getApplicantId()).orElseThrow();

@@ -98,6 +98,26 @@ class InterviewWebSocketControllerTest {
     }
 
     @Test
+    @DisplayName("면접 시작이 공고 분석 사유로 거절되면 ERROR 메시지의 message에 사유 안내가 그대로 나간다")
+    void startInterview_AnalysisRejection_SendsReasonMessage() {
+        // given
+        InterviewStartRequest request = new InterviewStartRequest("TECHNICAL", "0f8fad5b-d9cb-469f-a165-70867728950e");
+        String reason = "공고 분석이 진행 중입니다. 분석이 끝난 뒤 면접을 진행해 주세요.";
+        given(interviewFlowService.startInterview(APPLICANT_PUBLIC_ID, request))
+                .willThrow(new BusinessException(ErrorCode.APPLICANT_ANALYSIS_NOT_COMPLETED, reason));
+
+        // when
+        BusinessException thrown = catchBusinessException(() -> controller.startInterview(request, principal()));
+        JsonNode frame = new ObjectMapper().valueToTree(controller.handleBusinessException(thrown));
+
+        // then
+        assertThat(frame.path("type").asText()).isEqualTo("ERROR");
+        assertThat(frame.path("error_code").asText()).isEqualTo("APPLICANT_ANALYSIS_NOT_COMPLETED");
+        assertThat(frame.path("message").asText()).isEqualTo(reason);
+        assertThat(frame.get("interview_session_id").isNull()).isTrue();
+    }
+
+    @Test
     @DisplayName("업무 예외에 지정된 메시지가 있으면 ERROR 메시지에 그 메시지를 그대로 담는다")
     void handleBusinessException_CustomMessage_KeepsMessage() {
         // given

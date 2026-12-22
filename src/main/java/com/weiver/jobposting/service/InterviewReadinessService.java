@@ -27,7 +27,7 @@ import java.util.Optional;
  * 읽기만 하며 분석 요청·이벤트 발행을 하지 않는다.
  *
  * <p>조회 경로(readOnly)는 공고를 잠그지 않으므로 동시 회신과 겹치면 한 번의 응답이 순간적으로 어긋날 수 있다.
- * 면접 시작의 확정 판정은 공고를 잠근 트랜잭션에서 부르는 MANDATORY 경로가 한다.
+ * 면접 시작의 확정 판정은 공고를 잠근 트랜잭션에서 MANDATORY 경로로 한다.
  */
 @Service
 @RequiredArgsConstructor
@@ -44,10 +44,15 @@ public class InterviewReadinessService {
         return judge(postingService.requireOwnedPosting(applicantPublicId, postingPublicId));
     }
 
-    /** 면접 시작용. 호출자가 공고 행을 잠근 트랜잭션 안에서 부른다. */
+    /**
+     * 면접 진행용. 호출자의 트랜잭션 안에서 부른다.
+     *
+     * <p>면접 시작은 공고 행을 잠근 뒤 불러야 한다. 이미 시작한 세션이 job·role을 다시 읽을 때는 잠그지 않아도 된다.
+     * 인정된 최초 서류 분석 성공은 공고당 하나이고 이후 바뀌지 않기 때문이다.
+     */
     @Transactional(propagation = Propagation.MANDATORY)
-    public InterviewReadiness evaluate(ApplicantJobPosting lockedPosting) {
-        return judge(lockedPosting);
+    public InterviewReadiness evaluate(ApplicantJobPosting posting) {
+        return judge(posting);
     }
 
     private Optional<PostingDocumentAnalysis> documentOf(PostingAnalysisAttempt attempt) {
