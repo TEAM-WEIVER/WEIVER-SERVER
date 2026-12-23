@@ -77,6 +77,7 @@ public class InterviewController {
                     + "- 400 `INTERVIEW_ANSWER_AUDIO_INVALID`: 빈 파일 또는 허용 외 형식 / 400 `INTERVIEW_ANSWER_TOO_LONG`: 녹음이 120초(+여유 5초) 초과\n"
                     + "- 413 `INTERVIEW_ANSWER_AUDIO_TOO_LARGE`: 업로드 한도(10MB) 초과\n"
                     + "- 409 `INTERVIEW_QUESTION_NOT_READY` / `INTERVIEW_ALREADY_COMPLETED`: 지금 답변할 수 없는 상태\n"
+                    + "- 409 `APPLICANT_ANALYSIS_NOT_COMPLETED`: 공고가 없거나 공고 분석이 완료되지 않은 면접(음성 인식 전에 거절)\n"
                     + "- 422 `INTERVIEW_ANSWER_NOT_RECOGNIZED`: 음성이 인식되지 않음(재녹음 안내)\n"
                     + "- 429 `SPEECH_PROVIDER_RATE_LIMITED`: 음성 인식 한도 초과(잠시 후 재업로드) / 502 `SPEECH_TRANSCRIPTION_FAILED`: 음성 인식 실패(재업로드 안내)"
     )

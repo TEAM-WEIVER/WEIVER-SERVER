@@ -143,7 +143,7 @@ public class ApplicantAnalysisSubmission extends BaseTimeEntity {
         return this.status == AnalysisSubmissionStatus.FAILED;
     }
 
-    /** 현재 제출의 분석 결과 저장이 끝났는지(COMPLETED). 면접 시작과 상태 API가 이 기준을 쓴다. */
+    /** 현재 제출의 분석 결과 저장이 끝났는지(COMPLETED). 제출 상태 API가 이 기준을 쓴다. 면접 시작은 공고별 분석으로 판단한다(#261). */
     public boolean isCompleted() {
         return this.status == AnalysisSubmissionStatus.COMPLETED;
     }

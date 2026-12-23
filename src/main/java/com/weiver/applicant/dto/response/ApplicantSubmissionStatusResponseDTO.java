@@ -32,7 +32,8 @@ public record ApplicantSubmissionStatusResponseDTO(
         @Schema(
                 description = "AI 프로필 분석 완료 여부. 현재 제출 건 상태가 COMPLETED이면 true(syncStatus=COMPLETED와 같은 기준). "
                         + "이전 제출의 리포트가 남아 있어도 현재 제출이 REQUESTED·FAILED면 false다. "
-                        + "면접 시작 버튼은 이 값이 true일 때만 활성화하고, REQUESTED면 다시 조회해 분석 완료를 기다린다.",
+                        + "면접 시작 가능 여부는 이 값이 아니라 GET /api/job-postings/{postingPublicId}/documents/analysis의 "
+                        + "interviewAvailable로 판단한다.",
                 example = "true"
         )
         boolean analysisCompleted

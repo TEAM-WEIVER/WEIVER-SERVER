@@ -10,9 +10,7 @@ import com.weiver.analysis.service.CulturefitAxisService;
 import com.weiver.analysis.type.CulturefitStyle;
 import com.weiver.analysis.type.SkillCompetency;
 import com.weiver.applicant.domain.Applicant;
-import com.weiver.applicant.domain.Resume;
 import com.weiver.applicant.service.ResumeService;
-import com.weiver.applicant.service.ApplicantAnalysisSubmissionService;
 import com.weiver.applicant.repository.ApplicantRepository;
 import com.weiver.global.event.dto.EventEnvelope;
 import com.weiver.global.event.dto.EventType;
@@ -40,18 +38,24 @@ import com.weiver.interview.event.dto.InterviewTranscriptSavedData;
 import com.weiver.interview.repository.InterviewSessionRepository;
 import com.weiver.interview.service.InterviewQuestionVoiceService.QuestionVoiceCommand;
 import com.weiver.interview.type.InterviewSessionStatus;
+import com.weiver.jobposting.domain.ApplicantJobPosting;
+import com.weiver.jobposting.service.ApplicantJobPostingService;
+import com.weiver.jobposting.service.InterviewReadiness;
+import com.weiver.jobposting.service.InterviewReadinessService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.util.CollectionUtils;
 
 import java.time.LocalDate;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -77,11 +81,13 @@ public class InterviewFlowService {
     private final SimpMessagingTemplate messagingTemplate;
     private final InterviewQuestionVoiceService interviewQuestionVoiceService;
     private final AiRoundtripMetrics aiRoundtripMetrics;
-    private final ApplicantAnalysisSubmissionService applicantAnalysisSubmissionService;
     private final ResumeService resumeService;
+    private final ApplicantJobPostingService applicantJobPostingService;
+    private final InterviewReadinessService interviewReadinessService;
 
     /**
      * 선택한 지원 공고로 새 면접 세션을 만들고 첫 질문 생성 요청 이벤트를 발행한다.
+     * 공고별 서류 분석의 최초 성공이 있어야 시작할 수 있으며(#261), 여기서 분석을 요청하지는 않는다.
      *
      * <p>STOMP 요청은 {@code @Valid}를 거치지 않으므로 posting_public_id 형식을 여기서 검증한다.
      * 실패는 {@link BusinessException}으로 던져 WebSocket 컨트롤러가 ERROR 메시지로 돌려주게 한다.
@@ -90,25 +96,25 @@ public class InterviewFlowService {
         String postingPublicId = requireValidPostingPublicId(request);
         Applicant applicant = applicantRepository.findByPublicId(applicantPublicId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.APPLICANT_NOT_FOUND));
-        // 본인 공고(404 JOB_POSTING_NOT_FOUND)와 그 공고의 APPLICATION 이력서(404 RESUME_NOT_FOUND)를 확인한다.
-        Resume applicationResume = resumeService.requireApplicationResume(applicantPublicId, postingPublicId);
-
-        // 현재 제출의 분석 결과 저장이 끝난(COMPLETED) 지원자만 시작할 수 있다. 이전 제출의 리포트가 남아 있어도 막는다.
-        // 첫 질문 요청에서 쓰는 job·role은 아래 publishQuestionRequested가 리포트에서 읽는다.
-        if (!applicantAnalysisSubmissionService.isCurrentCompleted(applicant)) {
-            throw new BusinessException(ErrorCode.APPLICANT_ANALYSIS_NOT_COMPLETED);
+        // 공고 행을 잠가 분석 회신·공고 수정과 같은 상태를 기준으로 판정한다. 잠금 전 값이 영속성 컨텍스트에 남지 않도록
+        // 이 공고를 일반 조회로 먼저 읽지 않는다.
+        ApplicantJobPosting posting =
+                applicantJobPostingService.requireOwnedPostingForUpdate(applicantPublicId, postingPublicId);
+        if (resumeService.findApplicationResume(posting).isEmpty()) {
+            throw new BusinessException(ErrorCode.RESUME_NOT_FOUND);
         }
+        InterviewReadiness readiness = requireReadyAnalysis(posting);
 
         InterviewSession session = InterviewSession.builder()
                 .applicant(applicant)
-                .jobPosting(applicationResume.getJobPosting())
+                .jobPosting(posting)
                 .quarter(currentQuarter())
                 .sessionStatus(InterviewSessionStatus.STARTED)
                 .build();
 
         interviewSessionRepository.save(session);
         session.markQuestionRequested();
-        publishQuestionRequested(session, null, 1);
+        publishQuestionRequested(session, readiness, null, 1);
 
         return new InterviewStartResponse(
                 session.getInterviewSessionId(),
@@ -118,6 +124,10 @@ public class InterviewFlowService {
 
     /**
      * 지원자 답변을 기존 질문 turn에 반영하고 다음 질문 생성 요청 이벤트를 발행한다.
+     *
+     * <p>job·role은 세션에 저장된 공고의 최초 성공 분석에서 다시 읽는다. 공고가 없는 과거 세션이나 인정된 성공이 없는 세션은
+     * 다른 값으로 메우지 않고 거절하며, 이때 트랜잭션이 롤백되어 답변도 반영되지 않는다. 다음 질문을 기다리는 중의 재제출도
+     * 같은 기준으로 거절하고, 통과하면 답변만 갱신하며 질문을 다시 요청하지 않는다.
      */
     public InterviewWebSocketMessageResponse submitAnswer(
             UUID interviewSessionId,
@@ -139,22 +149,25 @@ public class InterviewFlowService {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "답변 대상 질문을 찾을 수 없습니다.");
         }
 
+        InterviewReadiness readiness = requireReadyAnalysis(session.getJobPosting());
         if (alreadyWaitingForQuestion) {
             return InterviewWebSocketMessageResponse.answerAccepted(session.getInterviewSessionId());
         }
 
         session.markQuestionRequested();
-        publishQuestionRequested(session, answeredTurn, answeredTurn.sequence() + 1);
+        publishQuestionRequested(session, readiness, answeredTurn, answeredTurn.sequence() + 1);
         return InterviewWebSocketMessageResponse.answerAccepted(session.getInterviewSessionId());
     }
 
     /**
      * 답변 녹음을 외부 STT로 보내기 전에, 이 질문에 지금 답변할 수 있는지 먼저 검증한다(읽기 전용).
      * 불필요한 외부 호출을 막기 위한 사전 검증이며, 실제 반영 시 {@link #submitAnswer}가 다시 검증한다.
+     * 다음 질문을 요청할 수 없는 세션(공고가 없는 과거 세션, 공고에 인정된 분석 성공이 없는 세션)도 여기서 거절한다.
      *
      * @throws BusinessException 타인 세션({@link ErrorCode#FORBIDDEN}), 종료된 세션({@link ErrorCode#INTERVIEW_ALREADY_COMPLETED}),
      *                           질문 대기 상태가 아님({@link ErrorCode#INTERVIEW_QUESTION_NOT_READY}),
-     *                           대상 질문이 없거나 이미 답변함({@link ErrorCode#BAD_REQUEST})
+     *                           대상 질문이 없거나 이미 답변함({@link ErrorCode#BAD_REQUEST}),
+     *                           공고가 없거나 인정된 분석 성공이 없음({@link ErrorCode#APPLICANT_ANALYSIS_NOT_COMPLETED})
      */
     @Transactional(readOnly = true)
     public void validateAnswerTarget(
@@ -183,6 +196,7 @@ public class InterviewFlowService {
         if (target.answer() != null) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "이미 답변한 질문입니다.");
         }
+        requireReadyAnalysis(session.getJobPosting());
     }
 
     /**
@@ -301,10 +315,14 @@ public class InterviewFlowService {
      *       {@code culture_axis}(x/y 좌표), 서버가 파생한 {@code culture_axis_scores}(4축 원점수 평균)</li>
      *   <li>{@code TechnicalSkillReport} 스킬 태그 · {@code CultureReport} 컬처핏 스타일</li>
      * </ul>
+     *
+     * <p>지원자 단위 리포트는 여러 세션의 회신과 공통 분석 완료가 함께 쓰므로 지원자 행을 잠가 직렬화한다.
      */
     public void handleReportCompleted(InterviewReportCompletedData data) {
         validateReportCompleted(data);
 
+        // 세션과 리포트를 읽기 전에 잠가야 앞선 회신이 커밋한 상태로 판정한다. 지원자가 없어도 세션 오류를 먼저 알린다.
+        Optional<Applicant> lockedApplicant = applicantRepository.findWithLockByApplicantId(data.applicantId());
         InterviewSession session = getSession(data.interviewSessionId());
         validateEventApplicant(session, data.applicantId());
 
@@ -316,7 +334,7 @@ public class InterviewFlowService {
         // 재수신(REPORT_COMPLETED)은 지연 지표에 다시 넣지 않는다.
         boolean wasReportRequested = session.getSessionStatus() == InterviewSessionStatus.REPORT_REQUESTED;
 
-        Applicant applicant = applicantRepository.findById(data.applicantId())
+        Applicant applicant = lockedApplicant
                 .orElseThrow(() -> new BusinessException(ErrorCode.APPLICANT_NOT_FOUND));
 
         upsertDetailAnalysisReport(applicant, session, data);
@@ -383,11 +401,24 @@ public class InterviewFlowService {
 
     /**
      * 면접에서 도출된 스킬 태그와 사용자 제공 태그를 기술 리포트에 반영한다.
-     * 프로필 분석이 선행되므로 리포트는 이미 존재하며, 없으면(이례적) 건너뛴다.
+     * 면접은 지원자 공통 프로필 분석을 요구하지 않으므로(#261) 리포트가 없을 수 있다. 없으면 태그만으로
+     * 만들고 job·role은 비워 둔다. 비어 있는 태그 목록은 반영하지 않으며, 모두 비면 만들지 않는다.
      */
     private void updateTechnicalSkillTags(Applicant applicant, InterviewReportCompletedData data) {
         technicalSkillReportRepository.findByApplicant_ApplicantId(applicant.getApplicantId())
-                .ifPresent(report -> report.updateSkillTags(data.skillTags(), data.userProvidedTags()));
+                .ifPresentOrElse(
+                        report -> report.updateSkillTags(data.skillTags(), data.userProvidedTags()),
+                        () -> saveTechnicalSkillTags(applicant, data)
+                );
+    }
+
+    private void saveTechnicalSkillTags(Applicant applicant, InterviewReportCompletedData data) {
+        if (CollectionUtils.isEmpty(data.skillTags()) && CollectionUtils.isEmpty(data.userProvidedTags())) {
+            return;
+        }
+        TechnicalSkillReport report = TechnicalSkillReport.builder().applicant(applicant).build();
+        report.updateSkillTags(data.skillTags(), data.userProvidedTags());
+        technicalSkillReportRepository.save(report);
     }
 
     /**
@@ -407,11 +438,17 @@ public class InterviewFlowService {
     }
 
     /**
-     * 다음 질문 생성 요청 payload를 현재 세션 상태와 마지막 답변 기준으로 구성한다.
+     * 다음 질문 생성 요청 payload를 세션 공고의 분석 결과와 마지막 답변 기준으로 구성한다.
+     *
+     * @param readiness 세션에 저장된 공고의 면접 가능 판정
      */
-    private void publishQuestionRequested(InterviewSession session, InterviewTurnDTO lastTurn, Integer nextSequence) {
+    private void publishQuestionRequested(
+            InterviewSession session,
+            InterviewReadiness readiness,
+            InterviewTurnDTO lastTurn,
+            Integer nextSequence
+    ) {
         Applicant applicant = session.getApplicant();
-        TechnicalSkillReport technicalSkillReport = getCompletedAnalysis(applicant);
 
         InterviewQuestionRequestedData data = new InterviewQuestionRequestedData(
                 applicant.getApplicantId(),
@@ -420,8 +457,8 @@ public class InterviewFlowService {
                 session.getInterviewSessionId(),
                 lastTurn != null ? lastTurn.questionCode() : null,
                 nextSequence,
-                technicalSkillReport.getJob(),
-                technicalSkillReport.getRole(),
+                readiness.job(),
+                readiness.role(),
                 new InterviewQuestionRequestedData.LastInterviewData(
                         lastTurn != null ? lastTurn.question() : null,
                         lastTurn != null ? lastTurn.answer() : null
@@ -435,14 +472,37 @@ public class InterviewFlowService {
         ));
     }
 
-    private TechnicalSkillReport getCompletedAnalysis(Applicant applicant) {
-        TechnicalSkillReport report = technicalSkillReportRepository.findByApplicant(applicant)
-                .orElseThrow(() -> new BusinessException(ErrorCode.APPLICANT_ANALYSIS_NOT_COMPLETED));
-
-        if (!report.isAnalysisCompleted()) {
-            throw new BusinessException(ErrorCode.APPLICANT_ANALYSIS_NOT_COMPLETED);
+    /**
+     * 공고의 최초 성공 분석으로 면접할 수 있는지 확인하고 판정 결과를 돌려준다. 판정 기준은 {@link InterviewReadinessService}에만 둔다.
+     *
+     * @param posting 세션에 연결할(또는 연결된) 공고. #234 이전에 만든 세션이면 null이다
+     */
+    private InterviewReadiness requireReadyAnalysis(ApplicantJobPosting posting) {
+        if (posting == null) {
+            throw new BusinessException(ErrorCode.APPLICANT_ANALYSIS_NOT_COMPLETED,
+                    "지원 공고가 연결되지 않은 면접은 이어서 진행할 수 없습니다. 공고를 선택해 새 면접을 시작해 주세요.");
         }
-        return report;
+        InterviewReadiness readiness = interviewReadinessService.evaluate(posting);
+        if (!readiness.available()) {
+            throw new BusinessException(
+                    ErrorCode.APPLICANT_ANALYSIS_NOT_COMPLETED, rejectionMessage(readiness));
+        }
+        return readiness;
+    }
+
+    private static String rejectionMessage(InterviewReadiness readiness) {
+        return switch (readiness.guidance()) {
+            case ANALYSIS_NOT_STARTED -> "공고 분석을 시작하지 않았습니다. 분석을 완료한 뒤 면접을 진행해 주세요.";
+            case ANALYSIS_IN_PROGRESS -> "공고 분석이 진행 중입니다. 분석이 끝난 뒤 면접을 진행해 주세요.";
+            case JD_ANALYSIS_FAILED -> "공고 내용 분석에 실패했습니다. 분석을 다시 요청해 주세요.";
+            case DOCUMENT_ANALYSIS_FAILED -> "지원 서류 분석에 실패했습니다. 분석을 다시 요청해 주세요.";
+            case PORTFOLIO_NOT_ANALYZED ->
+                    "포트폴리오를 분석하지 못했습니다. 포트폴리오 파일을 확인한 뒤 분석을 다시 요청해 주세요.";
+            // 인정된 성공에 직군·직무가 없으면 서류 편집과 재분석이 모두 막혀 있어 재요청을 안내하지 않는다.
+            case JOB_ROLE_UNRESOLVED -> readiness.retryable()
+                    ? "지원 직군과 직무를 확인하지 못했습니다. 지원 서류를 보완한 뒤 분석을 다시 요청해 주세요."
+                    : "지원 직군과 직무를 확인하지 못해 이 공고로는 면접을 진행할 수 없습니다.";
+        };
     }
 
     /**
