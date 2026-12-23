@@ -95,11 +95,14 @@ class InterviewReportControllerTest {
                         new InterviewReportDetailResponseDTO.SkillFit(
                                 88,
                                 List.of(new InterviewReportDetailResponseDTO.Competency(
-                                        "learning", "성장가능성", 80, List.of("S_01_00"))),
+                                        "learning", "성장가능성", 80, "학습 과정을 구체적으로 설명했습니다.",
+                                        List.of("S_01_00"))),
+                                "가장 높게 평가된 역량은 성장가능성(80%)입니다.",
                                 new InterviewReportDetailResponseDTO.TechnicalAccuracy(4, "개념을 정확하게 설명했습니다."),
                                 List.of("Jira")),
                         new InterviewReportDetailResponseDTO.CultureFit(
                                 "공격적 혁신가",
+                                "명확한 목표가 주어지면 빠르게 행동하는 지원자입니다.",
                                 List.of(new InterviewReportDetailResponseDTO.AxisScore("openness_to_change", "자율·혁신", 84)),
                                 List.of(new InterviewReportDetailResponseDTO.AxisDetail("openness_to_change", "자율·혁신", 84,
                                         List.of(new InterviewReportDetailResponseDTO.SubTrait("자기방향", 88)))))));
@@ -114,11 +117,15 @@ class InterviewReportControllerTest {
                 .andExpect(jsonPath("$.data.skill_fit.competencies[0].key").value("learning"))
                 .andExpect(jsonPath("$.data.skill_fit.competencies[0].name").value("성장가능성"))
                 .andExpect(jsonPath("$.data.skill_fit.competencies[0].percentage").value(80))
+                .andExpect(jsonPath("$.data.skill_fit.competencies[0].description").value("학습 과정을 구체적으로 설명했습니다."))
                 .andExpect(jsonPath("$.data.skill_fit.competencies[0].evidence_question_codes[0]").value("S_01_00"))
+                .andExpect(jsonPath("$.data.skill_fit.competency_summary").value("가장 높게 평가된 역량은 성장가능성(80%)입니다."))
                 .andExpect(jsonPath("$.data.skill_fit.technical_accuracy.level").value(4))
                 .andExpect(jsonPath("$.data.skill_fit.technical_accuracy.description").value("개념을 정확하게 설명했습니다."))
                 .andExpect(jsonPath("$.data.skill_fit.skill_tags[0]").value("Jira"))
                 .andExpect(jsonPath("$.data.culture_fit.culturefit_style").value("공격적 혁신가"))
+                .andExpect(jsonPath("$.data.culture_fit.culturefit_style_description")
+                        .value("명확한 목표가 주어지면 빠르게 행동하는 지원자입니다."))
                 .andExpect(jsonPath("$.data.culture_fit.top_two_axes[0].name").value("자율·혁신"))
                 .andExpect(jsonPath("$.data.culture_fit.axes[0].percentage").value(84))
                 .andExpect(jsonPath("$.data.culture_fit.axes[0].sub_traits[0].name").value("자기방향"))
@@ -136,19 +143,23 @@ class InterviewReportControllerTest {
                         new InterviewReportDetailResponseDTO.SkillFit(
                                 null,
                                 List.of(new InterviewReportDetailResponseDTO.Competency(
-                                        "logic", "논리성", 60, List.of())),
+                                        "logic", "논리성", 60, null, List.of())),
+                                null,
                                 new InterviewReportDetailResponseDTO.TechnicalAccuracy(null, "측정하지 못했습니다."),
                                 List.of()),
-                        new InterviewReportDetailResponseDTO.CultureFit(null, List.of(), List.of())));
+                        new InterviewReportDetailResponseDTO.CultureFit(null, null, List.of(), List.of())));
 
         // when, then
         mockMvc.perform(get(REPORT_PATH, sessionId).with(auth(UserRole.APPLICANT)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.skill_fit.overall_score").value(nullValue()))
+                .andExpect(jsonPath("$.data.skill_fit.competencies[0].description").value(nullValue()))
                 .andExpect(jsonPath("$.data.skill_fit.competencies[0].evidence_question_codes").isArray())
                 .andExpect(jsonPath("$.data.skill_fit.competencies[0].evidence_question_codes").isEmpty())
+                .andExpect(jsonPath("$.data.skill_fit.competency_summary").value(nullValue()))
                 .andExpect(jsonPath("$.data.skill_fit.technical_accuracy.level").value(nullValue()))
-                .andExpect(jsonPath("$.data.skill_fit.technical_accuracy.description").value("측정하지 못했습니다."));
+                .andExpect(jsonPath("$.data.skill_fit.technical_accuracy.description").value("측정하지 못했습니다."))
+                .andExpect(jsonPath("$.data.culture_fit.culturefit_style_description").value(nullValue()));
     }
 
     @Test
