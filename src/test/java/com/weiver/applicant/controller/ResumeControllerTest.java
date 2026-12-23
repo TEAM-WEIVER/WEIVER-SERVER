@@ -1,6 +1,7 @@
 package com.weiver.applicant.controller;
 
 import com.weiver.applicant.dto.request.ResumeCreateRequestDTO;
+import com.weiver.applicant.dto.request.ResumeProgressRequestDTO;
 import com.weiver.applicant.dto.response.EducationDetailResponseDTO;
 import com.weiver.applicant.dto.response.ResumeResponseDTO;
 import com.weiver.applicant.service.ResumeItemService;
@@ -39,6 +40,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -49,6 +51,10 @@ class ResumeControllerTest {
     private static final String APPLICANT_ID = "applicant-public-id";
     private static final String POSTING_ID = "3f1c2a4e-0d3b-4c55-9a0e-5b7d8c9e1f20";
     private static final String APP_RESUME = "/api/job-postings/" + POSTING_ID + "/resume";
+    private static final String PROGRESS = "/api/resumes/master/progress";
+    private static final String PROGRESS_JSON = """
+            {"noCareerHistory":false,"noCertificateHistory":false,"noAwardHistory":true,"completed":true}
+            """;
     private static final String EDUCATION_JSON = """
             {"degreeType":"BACHELOR","schoolName":"한양대","major":"컴공","gpa":4.1,"gpaScale":4.5,
              "startDate":"2020-03","status":"ACTIVE"}
@@ -99,6 +105,67 @@ class ResumeControllerTest {
     }
 
     @Test
+    @DisplayName("해당 없음·작성 완료 저장은 요청 값을 서비스에 넘기고 이력서를 200으로 돌려준다")
+    void updateMasterProgress_Ok() throws Exception {
+        given(resumeService.updateMasterProgress(APPLICANT_ID, new ResumeProgressRequestDTO(false, false, true, true)))
+                .willReturn(new ResumeResponseDTO("MASTER", null, List.of(), List.of(), List.of(), List.of(),
+                        false, false, true, true));
+
+        mockMvc.perform(put(PROGRESS).with(auth(UserRole.APPLICANT))
+                        .contentType(MediaType.APPLICATION_JSON).content(PROGRESS_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.noCareerHistory").value(false))
+                .andExpect(jsonPath("$.data.noCertificateHistory").value(false))
+                .andExpect(jsonPath("$.data.noAwardHistory").value(true))
+                .andExpect(jsonPath("$.data.completed").value(true));
+    }
+
+    @Test
+    @DisplayName("해당 없음·작성 완료 저장: 비인증 401, 기업 403, 값 누락 400이고 서비스를 부르지 않는다")
+    void updateMasterProgress_Rejected() throws Exception {
+        mockMvc.perform(put(PROGRESS).contentType(MediaType.APPLICATION_JSON).content(PROGRESS_JSON))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.errorCode").value("UNAUTHORIZED"));
+        mockMvc.perform(put(PROGRESS).with(auth(UserRole.COMPANY))
+                        .contentType(MediaType.APPLICATION_JSON).content(PROGRESS_JSON))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("FORBIDDEN"));
+        mockMvc.perform(put(PROGRESS).with(auth(UserRole.APPLICANT))
+                        .contentType(MediaType.APPLICATION_JSON).content("{\"completed\":true}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
+        then(resumeService).should(never()).updateMasterProgress(any(), any());
+    }
+
+    @Test
+    @DisplayName("해당 없음·작성 완료 저장 규칙 위반은 409 RESUME_SECTION_NOT_EMPTY, RESUME_INCOMPLETE다")
+    void updateMasterProgress_Conflict() throws Exception {
+        given(resumeService.updateMasterProgress(eq(APPLICANT_ID), any()))
+                .willThrow(new BusinessException(ErrorCode.RESUME_SECTION_NOT_EMPTY))
+                .willThrow(new BusinessException(ErrorCode.RESUME_INCOMPLETE));
+
+        for (String errorCode : List.of("RESUME_SECTION_NOT_EMPTY", "RESUME_INCOMPLETE")) {
+            mockMvc.perform(put(PROGRESS).with(auth(UserRole.APPLICANT))
+                            .contentType(MediaType.APPLICATION_JSON).content(PROGRESS_JSON))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.errorCode").value(errorCode));
+        }
+    }
+
+    @Test
+    @DisplayName("경력 날짜를 yyyy-MM-dd로 보내면 400 MALFORMED_JSON이다")
+    void addExperience_FullDate_MalformedJson() throws Exception {
+        mockMvc.perform(post("/api/resumes/master/experiences").with(auth(UserRole.APPLICANT))
+                        .contentType(MediaType.APPLICATION_JSON).content("""
+                                {"companyName":"회사","position":"사원","employmentType":"PART_TIME",
+                                 "employmentStatus":"EMPLOYED","startDate":"2020-01-01","duties":"업무"}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("MALFORMED_JSON"));
+        then(resumeItemService).should(never()).addExperience(any(), any());
+    }
+
+    @Test
     @DisplayName("마스터 학력 추가는 201과 생성 항목 ID를 돌려준다")
     void addMasterEducation_Created() throws Exception {
         given(resumeItemService.addEducation(eq(ResumeScope.master(APPLICANT_ID)), any()))
@@ -130,7 +197,7 @@ class ResumeControllerTest {
         mockMvc.perform(post("/api/resumes/master/experiences").with(auth(UserRole.APPLICANT))
                         .contentType(MediaType.APPLICATION_JSON).content("""
                                 {"companyName":"회사","position":"사원","employmentType":"PART_TIME",
-                                 "employmentStatus":"EMPLOYED","startDate":"2020-01-01","endDate":"2021-01-01",
+                                 "employmentStatus":"EMPLOYED","startDate":"2020-01","endDate":"2021-01",
                                  "duties":"업무"}
                                 """))
                 .andExpect(status().isBadRequest())
@@ -166,7 +233,8 @@ class ResumeControllerTest {
     @DisplayName("공고별 이력서 생성 성공은 201, 이미 있으면 409 RESUME_ALREADY_EXISTS다")
     void createApplicationResume_CreatedAndConflict() throws Exception {
         given(resumeService.createApplicationResume(APPLICANT_ID, POSTING_ID, new ResumeCreateRequestDTO(ResumeSource.MASTER)))
-                .willReturn(new ResumeResponseDTO("APPLICATION", POSTING_ID, List.of(), List.of(), List.of(), List.of()))
+                .willReturn(new ResumeResponseDTO("APPLICATION", POSTING_ID, List.of(), List.of(), List.of(), List.of(),
+                        false, false, false, false))
                 .willThrow(new BusinessException(ErrorCode.RESUME_ALREADY_EXISTS));
 
         mockMvc.perform(post(APP_RESUME).with(auth(UserRole.APPLICANT))

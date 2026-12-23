@@ -16,6 +16,8 @@ public interface EducationRepository extends JpaRepository<Education, Long>{
 
     List<Education> findAllByResumeOrderByEducationIdAsc(Resume resume);
 
+    boolean existsByResume(Resume resume);
+
     /** 항목은 항상 이력서와 함께 찾는다. 다른 이력서 소속이면 비어 있다. */
     Optional<Education> findByEducationIdAndResume(Long educationId, Resume resume);
 

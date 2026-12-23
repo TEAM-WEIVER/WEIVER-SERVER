@@ -7,6 +7,7 @@ import com.weiver.applicant.domain.Education;
 import com.weiver.applicant.domain.Resume;
 import com.weiver.applicant.domain.WorkExperience;
 import com.weiver.applicant.dto.request.ResumeCreateRequestDTO;
+import com.weiver.applicant.dto.request.ResumeProgressRequestDTO;
 import com.weiver.applicant.dto.response.ResumeResponseDTO;
 import com.weiver.applicant.repository.AwardRepository;
 import com.weiver.applicant.repository.CertificateRepository;
@@ -56,20 +57,44 @@ public class ResumeService {
                 .orElseGet(ResumeResponseDTO::emptyMaster);
     }
 
+    /**
+     * 마스터의 '해당 없음'과 작성 완료를 통째로 저장한다(#276). 마스터가 없으면 만든다.
+     * 항목이 있는 섹션을 '해당 없음'으로 바꾸면 RESUME_SECTION_NOT_EMPTY, 학력 없이 완료하면 RESUME_INCOMPLETE다.
+     */
+    public ResumeResponseDTO updateMasterProgress(String applicantPublicId, ResumeProgressRequestDTO request) {
+        Resume master = getOrCreateMaster(applicantProvider.findByPublicId(applicantPublicId));
+        if ((request.noCareerHistory() && workExperienceRepository.existsByResume(master))
+                || (request.noCertificateHistory() && certificateRepository.existsByResume(master))
+                || (request.noAwardHistory() && awardRepository.existsByResume(master))) {
+            throw new BusinessException(ErrorCode.RESUME_SECTION_NOT_EMPTY);
+        }
+        if (request.completed() && !educationRepository.existsByResume(master)) {
+            throw new BusinessException(ErrorCode.RESUME_INCOMPLETE);
+        }
+        master.updateProgress(request.noCareerHistory(), request.noCertificateHistory(), request.noAwardHistory(),
+                request.completed());
+        return toResponse(master);
+    }
+
     @Transactional(readOnly = true)
     public Optional<Resume> findMaster(Applicant applicant) {
         return resumeRepository.findByApplicantAndResumeType(applicant, ResumeType.MASTER);
     }
 
+    /** 마스터를 바꾸거나 복사하기 전에 부른다. 같은 마스터의 다른 쓰기가 끝날 때까지 기다린다. */
+    public Optional<Resume> findMasterForUpdate(Applicant applicant) {
+        return resumeRepository.findMasterForUpdate(applicant);
+    }
+
     /**
-     * 마스터를 돌려주고, 없으면 만든다. 동시 생성은 유일 제약 충돌을 ON CONFLICT DO NOTHING으로 흡수한 뒤 재조회하므로
+     * 쓰기용으로 잠근 마스터를 돌려주고, 없으면 만든다. 동시 생성은 유일 제약 충돌을 ON CONFLICT DO NOTHING으로 흡수한 뒤 재조회하므로
      * 같은 트랜잭션이 중단되지 않고 모두 같은 마스터를 받는다.
      */
     public Resume getOrCreateMaster(Applicant applicant) {
-        return findMaster(applicant).orElseGet(() -> {
+        return findMasterForUpdate(applicant).orElseGet(() -> {
             resumeRepository.insertMasterIfAbsent(applicant.getApplicantId(), LocalDateTime.now());
             // 삽입했거나 다른 트랜잭션이 커밋한 행이 있으므로 비어 있을 수 없다(비어 있으면 불변식 위반).
-            return findMaster(applicant)
+            return findMasterForUpdate(applicant)
                     .orElseThrow(() -> new IllegalStateException("master resume missing after insert"));
         });
     }
@@ -117,7 +142,10 @@ public class ResumeService {
         }
         Resume resume = saveApplicationResume(Resume.application(posting.getApplicant(), posting));
         if (request.source() == ResumeSource.MASTER) {
-            findMaster(posting.getApplicant()).ifPresent(master -> copyItems(master, resume));
+            findMasterForUpdate(posting.getApplicant()).ifPresent(master -> {
+                copyItems(master, resume);
+                resume.copyNoHistoryFrom(master);
+            });
         }
         return toResponse(resume);
     }

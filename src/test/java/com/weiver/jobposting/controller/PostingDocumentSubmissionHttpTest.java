@@ -936,7 +936,7 @@ class PostingDocumentSubmissionHttpTest {
         assertThat(addCertificate(owner.auth(), posting, "정보처리기사").getStatusCode()).isEqualTo(HttpStatus.CREATED);
         assertThat(post(owner.auth(), POSTINGS + "/" + posting + "/resume/experiences", """
                 {"companyName":"예시페이","position":"백엔드 개발자","employmentType":"FULL_TIME","employmentStatus":"EMPLOYED",
-                 "startDate":"2023-01-01","duties":"결제 API 개발"}
+                 "startDate":"2023-01","duties":"결제 API 개발"}
                 """).getStatusCode()).isEqualTo(HttpStatus.CREATED);
         saveFinalEssay(owner.auth(), posting, "최종 답변");
         assertThat(writePortfolio(owner.auth(), HttpMethod.POST, posting, "포트폴리오", pdfName).getStatusCode())

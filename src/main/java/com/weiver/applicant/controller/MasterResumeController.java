@@ -1,5 +1,6 @@
 package com.weiver.applicant.controller;
 
+import com.weiver.applicant.dto.request.ResumeProgressRequestDTO;
 import com.weiver.applicant.dto.request.item.AwardItemRequestDTO;
 import com.weiver.applicant.dto.request.item.CertificateItemRequestDTO;
 import com.weiver.applicant.dto.request.item.EducationItemRequestDTO;
@@ -45,6 +46,21 @@ public class MasterResumeController {
     public ResponseEntity<ApiResponse<ResumeResponseDTO>> getMasterResume(
             @AuthenticationPrincipal @Parameter(hidden = true) AuthenticatedPrincipal principal) {
         return ResponseEntity.ok(ApiResponse.success(resumeService.getMasterResume(requireApplicant(principal))));
+    }
+
+    @Operation(summary = "마스터 이력서 '해당 없음'·작성 완료 저장",
+            description = "경력·자격증·수상의 '해당 없음'과 작성 완료를 통째로 저장하고 이력서 전체를 돌려줍니다. "
+                    + "마스터가 없으면 만듭니다.\n\n"
+                    + "- 항목을 추가하면 그 섹션의 '해당 없음'은 자동으로 false가 되고, 마지막 학력을 지우면 작성 완료가 false가 됩니다.\n"
+                    + "- 400 `VALIDATION_FAILED`(값 누락) / 401 `UNAUTHORIZED` / 403 `FORBIDDEN`(구직자 아님) "
+                    + "/ 409 `RESUME_SECTION_NOT_EMPTY`(항목이 있는 섹션을 '해당 없음'으로) "
+                    + "/ 409 `RESUME_INCOMPLETE`(학력 없이 작성 완료)")
+    @PutMapping(value = "/progress", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<ApiResponse<ResumeResponseDTO>> updateMasterProgress(
+            @AuthenticationPrincipal @Parameter(hidden = true) AuthenticatedPrincipal principal,
+            @RequestBody @Valid ResumeProgressRequestDTO request) {
+        return ResponseEntity.ok(ApiResponse.success(
+                resumeService.updateMasterProgress(requireApplicant(principal), request)));
     }
 
     @Operation(summary = "마스터 이력서 학력 추가", description = "한 칸을 저장합니다. 응답에 생성된 항목 ID가 담깁니다.")

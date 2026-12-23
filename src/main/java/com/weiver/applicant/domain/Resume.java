@@ -8,6 +8,7 @@ import com.weiver.jobposting.domain.ApplicantJobPosting;
 import jakarta.persistence.*;
 import lombok.*;
 import org.hibernate.annotations.Check;
+import org.hibernate.annotations.ColumnDefault;
 
 import java.util.Objects;
 
@@ -52,6 +53,27 @@ public class Resume extends BaseTimeEntity {
     @Column(name = "master_flag")
     private Boolean masterFlag;
 
+    // #276 섹션별 '해당 없음'과 작성 완료. 운영은 배포 전에 docs/sql/applicant-276-resume-contract.sql로 먼저 추가한다.
+    @Builder.Default
+    @ColumnDefault("false")
+    @Column(name = "no_career_history", nullable = false)
+    private boolean noCareerHistory = false;
+
+    @Builder.Default
+    @ColumnDefault("false")
+    @Column(name = "no_certificate_history", nullable = false)
+    private boolean noCertificateHistory = false;
+
+    @Builder.Default
+    @ColumnDefault("false")
+    @Column(name = "no_award_history", nullable = false)
+    private boolean noAwardHistory = false;
+
+    @Builder.Default
+    @ColumnDefault("false")
+    @Column(name = "completed", nullable = false)
+    private boolean completed = false;
+
     public static Resume master(Applicant applicant) {
         return Resume.builder()
                 .applicant(Objects.requireNonNull(applicant))
@@ -76,6 +98,40 @@ public class Resume extends BaseTimeEntity {
 
     public boolean isMaster() {
         return resumeType == ResumeType.MASTER;
+    }
+
+    /** '해당 없음'과 작성 완료를 통째로 바꾼다. 섹션이 비었는지·학력이 있는지는 호출하는 서비스가 확인한다. */
+    public void updateProgress(boolean noCareerHistory, boolean noCertificateHistory, boolean noAwardHistory,
+                               boolean completed) {
+        this.noCareerHistory = noCareerHistory;
+        this.noCertificateHistory = noCertificateHistory;
+        this.noAwardHistory = noAwardHistory;
+        this.completed = completed;
+    }
+
+    /** 마스터를 불러와 만든 공고별 이력서에 '해당 없음'을 옮긴다. 작성 완료는 마스터 기준이라 옮기지 않는다. */
+    public void copyNoHistoryFrom(Resume source) {
+        this.noCareerHistory = source.noCareerHistory;
+        this.noCertificateHistory = source.noCertificateHistory;
+        this.noAwardHistory = source.noAwardHistory;
+    }
+
+    /** 항목을 추가한 섹션은 더 이상 '해당 없음'이 아니다. */
+    public void markCareerAdded() {
+        this.noCareerHistory = false;
+    }
+
+    public void markCertificateAdded() {
+        this.noCertificateHistory = false;
+    }
+
+    public void markAwardAdded() {
+        this.noAwardHistory = false;
+    }
+
+    /** 마지막 학력을 지우면 작성 완료 조건(학력 1건 이상)이 깨지므로 완료를 푼다. */
+    public void markIncomplete() {
+        this.completed = false;
     }
 
     private static boolean isSameApplicant(Applicant applicant, Applicant postingOwner) {

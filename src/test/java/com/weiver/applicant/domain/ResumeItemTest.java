@@ -4,6 +4,7 @@ import com.weiver.applicant.dto.request.item.AwardItemRequestDTO;
 import com.weiver.applicant.dto.request.item.CertificateItemRequestDTO;
 import com.weiver.applicant.dto.request.item.EducationItemRequestDTO;
 import com.weiver.applicant.dto.request.item.WorkExperienceItemRequestDTO;
+import com.weiver.applicant.dto.response.WorkExperienceDetailResponseDTO;
 import com.weiver.applicant.dto.request.put.WorkExperienceUpdateDetailDTO;
 import com.weiver.applicant.type.Degree;
 import com.weiver.applicant.type.EmploymentStatus;
@@ -54,8 +55,8 @@ class ResumeItemTest {
     void workExperience_CreateCopy() {
         // given
         WorkExperience experience = WorkExperience.create(master, new WorkExperienceItemRequestDTO("회사", "사원",
-                EmploymentType.PART_TIME, EmploymentStatus.RESIGNED, LocalDate.of(2020, 1, 1),
-                LocalDate.of(2020, 6, 30), "업무", null));
+                EmploymentType.PART_TIME, EmploymentStatus.RESIGNED, YearMonth.of(2020, 1),
+                YearMonth.of(2020, 6), "업무", null));
 
         // when
         WorkExperience copy = experience.copyTo(application);
@@ -70,11 +71,30 @@ class ResumeItemTest {
     }
 
     @Test
+    @DisplayName("월중 날짜로 저장된 기존 경력은 레거시 응답에서 yyyy-MM-dd, 이력서 응답에서 yyyy-MM이다")
+    void workExperience_DateFormatPerApi() {
+        // given
+        WorkExperience experience = WorkExperience.create(master, new WorkExperienceItemRequestDTO("회사", "사원",
+                EmploymentType.FULL_TIME, EmploymentStatus.EMPLOYED, YearMonth.of(2020, 1), null, "업무", true));
+        assertThat(experience.getStartDate()).isEqualTo(LocalDate.of(2020, 1, 1));
+
+        // when: 레거시 온보딩은 일자까지 저장한다
+        experience.updateWorkExperience(new WorkExperienceUpdateDetailDTO(1L, "회사", LocalDate.of(2020, 1, 20),
+                LocalDate.of(2021, 3, 15), EmploymentType.FULL_TIME, "사원", "업무", true));
+
+        // then
+        assertThat(WorkExperienceDetailResponseDTO.from(experience).startDate()).isEqualTo("2020-01-20");
+        assertThat(WorkExperienceDetailResponseDTO.from(experience).endDate()).isEqualTo("2021-03-15");
+        assertThat(WorkExperienceDetailResponseDTO.fromResume(experience).startDate()).isEqualTo("2020-01");
+        assertThat(WorkExperienceDetailResponseDTO.fromResume(experience).endDate()).isEqualTo("2021-03");
+    }
+
+    @Test
     @DisplayName("기존 경로로 수정한 경력은 퇴사일로 재직 상태를 파생한다")
     void workExperience_LegacyUpdateDerivesStatus() {
         // given
         WorkExperience experience = WorkExperience.create(master, new WorkExperienceItemRequestDTO("회사", "사원",
-                EmploymentType.FULL_TIME, EmploymentStatus.EMPLOYED, LocalDate.of(2020, 1, 1), null, "업무", true));
+                EmploymentType.FULL_TIME, EmploymentStatus.EMPLOYED, YearMonth.of(2020, 1), null, "업무", true));
 
         // when
         experience.updateWorkExperience(new WorkExperienceUpdateDetailDTO(1L, "회사", LocalDate.of(2020, 1, 1),

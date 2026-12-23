@@ -85,8 +85,9 @@ public class WorkExperience extends BaseTimeEntity {
         this.position = dto.position();
         this.employmentType = dto.employmentType();
         this.employmentStatus = dto.employmentStatus();
-        this.startDate = dto.startDate();
-        this.endDate = dto.endDate();
+        // 이력서 API는 년월로 받는다(#276). 컬럼은 DATE 그대로 두고 그달 1일로 저장한다.
+        this.startDate = dto.startDate().atDay(1);
+        this.endDate = dto.endDate() != null ? dto.endDate().atDay(1) : null;
         this.duties = dto.duties();
         this.isRecognized = dto.recognizedOrDefault();
     }

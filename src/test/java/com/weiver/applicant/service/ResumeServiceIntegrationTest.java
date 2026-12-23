@@ -4,6 +4,7 @@ import com.querydsl.jpa.impl.JPAQueryFactory;
 import com.weiver.analysis.event.dto.ApplicantAnalysisRequestedData;
 import com.weiver.applicant.domain.Applicant;
 import com.weiver.applicant.dto.request.ResumeCreateRequestDTO;
+import com.weiver.applicant.dto.request.ResumeProgressRequestDTO;
 import com.weiver.applicant.dto.request.item.AwardItemRequestDTO;
 import com.weiver.applicant.dto.request.item.CertificateItemRequestDTO;
 import com.weiver.applicant.dto.request.item.EducationItemRequestDTO;
@@ -413,6 +414,160 @@ class ResumeServiceIntegrationTest {
                 + "WHERE a.public_id = '" + noMasterId + "'")).isZero();
     }
 
+    @Test
+    @DisplayName("#276: 마스터가 없어도 해당 없음을 저장하고, 학력 없이 완료하면 RESUME_INCOMPLETE이고 아무것도 바뀌지 않는다")
+    void updateMasterProgress_LazyCreateAndIncomplete() {
+        // given
+        String applicantId = applicant("progress-lazy@weiver.com");
+
+        // when & then
+        assertThatThrownBy(() -> resumeService.updateMasterProgress(applicantId, progress(true, true, true, true)))
+                .isInstanceOf(BusinessException.class)
+                .extracting("code").isEqualTo(ErrorCode.RESUME_INCOMPLETE);
+        assertProgress(resumeService.getMasterResume(applicantId), false, false, false, false);
+
+        resumeService.updateMasterProgress(applicantId, progress(true, true, false, false));
+        assertProgress(resumeService.getMasterResume(applicantId), true, true, false, false);
+
+        resumeItemService.addEducation(ResumeScope.master(applicantId), education("한양대", null, null));
+        resumeService.updateMasterProgress(applicantId, progress(true, true, true, true));
+        assertProgress(resumeService.getMasterResume(applicantId), true, true, true, true);
+    }
+
+    @Test
+    @DisplayName("#276: 항목이 있는 섹션을 해당 없음으로 바꾸면 섹션마다 RESUME_SECTION_NOT_EMPTY다")
+    void updateMasterProgress_SectionNotEmpty() {
+        // given
+        String applicantId = applicant("progress-not-empty@weiver.com");
+        fillMaster(applicantId);
+
+        // when & then
+        for (ResumeProgressRequestDTO request : List.of(progress(true, false, false, false),
+                progress(false, true, false, false), progress(false, false, true, false))) {
+            assertThatThrownBy(() -> resumeService.updateMasterProgress(applicantId, request))
+                    .isInstanceOf(BusinessException.class)
+                    .extracting("code").isEqualTo(ErrorCode.RESUME_SECTION_NOT_EMPTY);
+        }
+        assertProgress(resumeService.getMasterResume(applicantId), false, false, false, false);
+    }
+
+    @Test
+    @DisplayName("#276: 항목을 추가하면 그 섹션의 해당 없음만 풀리고, 마지막 학력을 지우면 작성 완료가 풀린다")
+    void itemChanges_KeepProgressConsistent() {
+        // given
+        String applicantId = applicant("progress-items@weiver.com");
+        ResumeScope master = ResumeScope.master(applicantId);
+        Long first = resumeItemService.addEducation(master, education("한양대", null, null)).educationId();
+        Long second = resumeItemService.addEducation(master, education("대학원", null, null)).educationId();
+        resumeService.updateMasterProgress(applicantId, progress(true, true, true, true));
+
+        // when & then
+        resumeItemService.addExperience(master, experience("회사", EmploymentStatus.EMPLOYED, null));
+        assertProgress(resumeService.getMasterResume(applicantId), false, true, true, true);
+        resumeItemService.addCertificate(master, new CertificateItemRequestDTO("자격증", LocalDate.of(2024, 1, 1), null, null));
+        assertProgress(resumeService.getMasterResume(applicantId), false, false, true, true);
+        resumeItemService.addAward(master, new AwardItemRequestDTO("수상", "기관", LocalDate.of(2024, 1, 1), "설명"));
+        assertProgress(resumeService.getMasterResume(applicantId), false, false, false, true);
+
+        resumeItemService.deleteEducation(master, first);
+        assertProgress(resumeService.getMasterResume(applicantId), false, false, false, true);
+        resumeItemService.deleteEducation(master, second);
+        assertProgress(resumeService.getMasterResume(applicantId), false, false, false, false);
+    }
+
+    @Test
+    @DisplayName("#276: 기존 온보딩 PUT으로 마스터 항목을 넣거나 학력을 모두 지워도 해당 없음·작성 완료가 맞춰진다")
+    void legacyPut_KeepsProgressConsistent() {
+        // given
+        String applicantId = applicant("progress-legacy@weiver.com");
+        resumeItemService.addEducation(ResumeScope.master(applicantId), education("한양대", null, null));
+        resumeService.updateMasterProgress(applicantId, progress(true, true, true, true));
+
+        // when: 빈 목록 저장은 해당 없음을 바꾸지 않는다
+        awardService.updateAwardInfo(applicantId, new AwardUpdateRequestDTO(List.of()));
+        assertProgress(resumeService.getMasterResume(applicantId), true, true, true, true);
+
+        awardService.updateAwardInfo(applicantId, new AwardUpdateRequestDTO(
+                List.of(new AwardUpdateDetailDTO(null, LocalDate.of(2024, 1, 1), "상", "기관"))));
+        certificateService.updateCertificateInfo(applicantId, new CertificateUpdateRequestDTO(
+                List.of(new CertificateUpdateDetailDTO(null, LocalDate.of(2024, 1, 1), "자격증", "기관"))));
+        workExperienceService.updateWorkExperienceInfo(applicantId, new WorkExperienceUpdateRequestDTO(
+                List.of(new WorkExperienceUpdateDetailDTO(null, "회사", LocalDate.of(2020, 1, 1), null,
+                        EmploymentType.FULL_TIME, "사원", "업무", true))));
+        educationService.updateEducationInfo(applicantId, new EducationUpdateRequestDTO(List.of()));
+
+        // then
+        assertProgress(resumeService.getMasterResume(applicantId), false, false, false, false);
+    }
+
+    @Test
+    @DisplayName("#276: 마스터를 불러온 공고별 이력서는 해당 없음만 복사하고 작성 완료는 false다. 빈 이력서는 모두 false다")
+    void createApplicationResume_CopiesNoHistoryOnly() {
+        // given
+        String applicantId = applicant("progress-copy@weiver.com");
+        String postingA = posting(applicantId, "회사 A");
+        String postingB = posting(applicantId, "회사 B");
+        resumeItemService.addEducation(ResumeScope.master(applicantId), education("한양대", null, null));
+        resumeService.updateMasterProgress(applicantId, progress(true, false, true, true));
+
+        // when
+        resumeService.createApplicationResume(applicantId, postingA, new ResumeCreateRequestDTO(ResumeSource.MASTER));
+        resumeService.createApplicationResume(applicantId, postingB, new ResumeCreateRequestDTO(ResumeSource.EMPTY));
+        resumeItemService.addExperience(new ScopeIds(applicantId, postingA).a(),
+                experience("공고별 회사", EmploymentStatus.EMPLOYED, null));
+
+        // then: 공고별 항목 추가는 그 이력서의 값만 바꾼다
+        assertProgress(resumeService.getApplicationResume(applicantId, postingA), false, false, true, false);
+        assertProgress(resumeService.getApplicationResume(applicantId, postingB), false, false, false, false);
+        assertProgress(resumeService.getMasterResume(applicantId), true, false, true, true);
+    }
+
+    @Test
+    @DisplayName("#276: 마스터 쓰기는 앞선 쓰기가 끝날 때까지 기다려, 커밋 전 경력 추가를 놓치고 해당 없음을 저장하지 않는다")
+    void masterWrites_AreSerialized() throws Exception {
+        // given: 경력을 추가했지만 아직 커밋하지 않은 트랜잭션
+        String applicantId = applicant("progress-race@weiver.com");
+        ResumeScope master = ResumeScope.master(applicantId);
+        resumeItemService.addEducation(master, education("한양대", null, null));
+        resumeService.updateMasterProgress(applicantId, progress(true, true, true, true));
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            List<Future<?>> waiting = new ArrayList<>();
+            new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+                resumeItemService.addExperience(master, experience("회사", EmploymentStatus.EMPLOYED, null));
+
+                // when: 그사이 해당 없음 저장과 자격증 추가가 들어온다
+                waiting.add(executor.submit(() ->
+                        resumeService.updateMasterProgress(applicantId, progress(true, true, true, true))));
+                waiting.add(executor.submit(() -> resumeItemService.addCertificate(master,
+                        new CertificateItemRequestDTO("자격증", LocalDate.of(2024, 1, 1), null, null))));
+                for (Future<?> future : waiting) {
+                    assertThatThrownBy(() -> future.get(1, TimeUnit.SECONDS))
+                            .isInstanceOf(java.util.concurrent.TimeoutException.class);
+                }
+            });
+
+            // then: 커밋된 경력을 보고 거부하고, 자격증 추가는 경력의 '해당 없음'을 되살리지 않는다
+            assertThatThrownBy(() -> waiting.get(0).get(20, TimeUnit.SECONDS))
+                    .cause().isInstanceOf(BusinessException.class)
+                    .extracting("code").isEqualTo(ErrorCode.RESUME_SECTION_NOT_EMPTY);
+            waiting.get(1).get(20, TimeUnit.SECONDS);
+            assertProgress(resumeService.getMasterResume(applicantId), false, false, true, true);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    private ResumeProgressRequestDTO progress(boolean noCareer, boolean noCertificate, boolean noAward, boolean completed) {
+        return new ResumeProgressRequestDTO(noCareer, noCertificate, noAward, completed);
+    }
+
+    private void assertProgress(ResumeResponseDTO resume, boolean noCareer, boolean noCertificate, boolean noAward,
+                                boolean completed) {
+        assertThat(List.of(resume.noCareerHistory(), resume.noCertificateHistory(), resume.noAwardHistory(),
+                resume.completed())).containsExactly(noCareer, noCertificate, noAward, completed);
+    }
+
     private record ScopeIds(String applicantId, String postingId) {
         ResumeScope master() {
             return ResumeScope.master(applicantId);
@@ -426,7 +581,7 @@ class ResumeServiceIntegrationTest {
     private void fillMaster(String applicantId) {
         ResumeScope master = ResumeScope.master(applicantId);
         resumeItemService.addEducation(master, education("한양대", "4.10", "4.5"));
-        resumeItemService.addExperience(master, experience("원래 회사", EmploymentStatus.RESIGNED, LocalDate.of(2023, 12, 31)));
+        resumeItemService.addExperience(master, experience("원래 회사", EmploymentStatus.RESIGNED, YearMonth.of(2023, 12)));
         resumeItemService.addCertificate(master, new CertificateItemRequestDTO("정보처리기사", LocalDate.of(2023, 5, 1), null, "합격"));
         resumeItemService.addAward(master, new AwardItemRequestDTO("최우수상", "학교", LocalDate.of(2022, 11, 1), "해커톤 1위"));
     }
@@ -437,9 +592,9 @@ class ResumeServiceIntegrationTest {
                 YearMonth.of(2019, 3), YearMonth.of(2023, 2), Status.GRADUATED);
     }
 
-    private WorkExperienceItemRequestDTO experience(String company, EmploymentStatus status, LocalDate endDate) {
+    private WorkExperienceItemRequestDTO experience(String company, EmploymentStatus status, YearMonth endDate) {
         return new WorkExperienceItemRequestDTO(company, "사원", EmploymentType.FULL_TIME, status,
-                LocalDate.of(2023, 1, 1), endDate, "백엔드 개발", null);
+                YearMonth.of(2023, 1), endDate, "백엔드 개발", null);
     }
 
     private String applicant(String email) {

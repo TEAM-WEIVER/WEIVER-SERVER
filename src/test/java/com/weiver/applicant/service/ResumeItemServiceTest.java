@@ -115,7 +115,7 @@ class ResumeItemServiceTest {
     void editMaster_WithoutMaster_ItemNotFound() {
         // given
         given(applicantProvider.findByPublicId(APPLICANT_ID)).willReturn(applicant);
-        given(resumeService.findMaster(applicant)).willReturn(Optional.empty());
+        given(resumeService.findMasterForUpdate(applicant)).willReturn(Optional.empty());
 
         // when & then
         assertThatThrownBy(() -> resumeItemService.deleteAward(ResumeScope.master(APPLICANT_ID), 1L))
@@ -140,7 +140,7 @@ class ResumeItemServiceTest {
 
         // when
         var response = resumeItemService.updateExperience(scope, 3L,
-                experienceDto(EmploymentStatus.RESIGNED, LocalDate.of(2023, 1, 1)));
+                experienceDto(EmploymentStatus.RESIGNED, YearMonth.of(2023, 1)));
 
         // then
         assertThat(response.employmentStatus()).isEqualTo("RESIGNED");
@@ -157,7 +157,7 @@ class ResumeItemServiceTest {
         // given
         Certificate certificate = Certificate.create(master, new CertificateItemRequestDTO("토익", LocalDate.now(), null, null));
         given(applicantProvider.findByPublicId(APPLICANT_ID)).willReturn(applicant);
-        given(resumeService.findMaster(applicant)).willReturn(Optional.of(master));
+        given(resumeService.findMasterForUpdate(applicant)).willReturn(Optional.of(master));
         given(certificateRepository.findByCertificateIdAndResume(2L, master)).willReturn(Optional.of(certificate));
 
         // when
@@ -182,13 +182,32 @@ class ResumeItemServiceTest {
         assertThat(response.description()).isEqualTo("설명");
     }
 
+    @Test
+    @DisplayName("마지막 학력을 지우면 작성 완료가 풀리고, 학력이 남아 있으면 유지된다")
+    void deleteEducation_LastOne_MarksIncomplete() {
+        // given
+        master.updateProgress(false, false, true, true);
+        given(applicantProvider.findByPublicId(APPLICANT_ID)).willReturn(applicant);
+        given(resumeService.findMasterForUpdate(applicant)).willReturn(Optional.of(master));
+        given(educationRepository.findByEducationIdAndResume(any(), any()))
+                .willReturn(Optional.of(Education.create(master, educationDto())));
+        given(educationRepository.existsByResume(master)).willReturn(true, false);
+
+        // when & then
+        resumeItemService.deleteEducation(ResumeScope.master(APPLICANT_ID), 1L);
+        assertThat(master.isCompleted()).isTrue();
+        resumeItemService.deleteEducation(ResumeScope.master(APPLICANT_ID), 2L);
+        assertThat(master.isCompleted()).isFalse();
+        assertThat(master.isNoAwardHistory()).isTrue();
+    }
+
     private EducationItemRequestDTO educationDto() {
         return new EducationItemRequestDTO(Degree.BACHELOR, "한양대", "컴공", new BigDecimal("4.0"),
                 new BigDecimal("4.5"), YearMonth.of(2020, 3), null, Status.ACTIVE);
     }
 
-    private WorkExperienceItemRequestDTO experienceDto(EmploymentStatus status, LocalDate endDate) {
+    private WorkExperienceItemRequestDTO experienceDto(EmploymentStatus status, YearMonth endDate) {
         return new WorkExperienceItemRequestDTO("회사", "사원", EmploymentType.FULL_TIME, status,
-                LocalDate.of(2020, 1, 1), endDate, "업무", true);
+                YearMonth.of(2020, 1), endDate, "업무", true);
     }
 }

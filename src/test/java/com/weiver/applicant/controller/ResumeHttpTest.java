@@ -124,7 +124,7 @@ class ResumeHttpTest {
                 """), "educationId");
         long masterExperience = createdId(exchange(ownerHeaders, HttpMethod.POST, MASTER + "/experiences", """
                 {"companyName":"원래 회사","position":"사원","employmentType":"PART_TIME","employmentStatus":"RESIGNED",
-                 "startDate":"2023-01-01","endDate":"2023-12-31","duties":"백엔드 개발"}
+                 "startDate":"2023-01","endDate":"2023-12","duties":"백엔드 개발"}
                 """), "experienceId");
         createdId(exchange(ownerHeaders, HttpMethod.POST, MASTER + "/certificates", """
                 {"certificateName":"TOEIC","acquisitionDate":"2024-01-01","scoreOrGrade":"900"}
@@ -145,6 +145,8 @@ class ResumeHttpTest {
         assertThat(a.at("/educations/0/schoolName").asText()).isEqualTo("한양대");
         assertThat(a.at("/educations/0/gpaScale").asDouble()).isEqualTo(4.5);
         assertThat(a.at("/workExperiences/0/employmentStatus").asText()).isEqualTo("RESIGNED");
+        assertThat(a.at("/workExperiences/0/startDate").asText()).isEqualTo("2023-01");
+        assertThat(a.at("/workExperiences/0/endDate").asText()).isEqualTo("2023-12");
         assertThat(a.at("/certificates/0/scoreOrGrade").asText()).isEqualTo("900");
         assertThat(a.at("/awards/0/description").asText()).isEqualTo("해커톤 1위");
         long copiedEducation = a.at("/educations/0/educationId").asLong();
@@ -195,7 +197,7 @@ class ResumeHttpTest {
         // 마스터 수정이 A에 영향 없음
         assertThat(exchange(ownerHeaders, HttpMethod.PATCH, MASTER + "/experiences/" + masterExperience, """
                 {"companyName":"마스터만 바꾼 회사","position":"대리","employmentType":"FULL_TIME",
-                 "employmentStatus":"EMPLOYED","startDate":"2024-01-01","duties":"리드"}
+                 "employmentStatus":"EMPLOYED","startDate":"2024-01","duties":"리드"}
                 """).getStatusCode()).isEqualTo(HttpStatus.OK);
 
         // 마스터·A·B 독립

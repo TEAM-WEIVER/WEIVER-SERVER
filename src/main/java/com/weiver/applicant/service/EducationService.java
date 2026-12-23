@@ -58,6 +58,9 @@ public class EducationService {
                 .toList();
 
         educationRepository.deleteAll(toDelete);
+        if (requestDTO.educationList().isEmpty()) {
+            master.markIncomplete();
+        }
 
         List<Education> toSave = new ArrayList<>();
 

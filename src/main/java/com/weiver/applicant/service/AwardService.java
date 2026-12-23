@@ -35,6 +35,9 @@ public class AwardService {
         List<Award> awardList = requestDTO.toEntityList(master);
 
         awardRepository.saveAll(awardList);
+        if (!awardList.isEmpty()) {
+            master.markAwardAdded();
+        }
     }
 
 
@@ -55,6 +58,9 @@ public class AwardService {
                 .filter(award -> !requestAwardIds.contains(award.getAwardId()))
                 .toList();
         awardRepository.deleteAll(toDelete);
+        if (!requestDTO.awardList().isEmpty()) {
+            master.markAwardAdded();
+        }
 
         List<Award> toSave = new ArrayList<>();
         for(AwardUpdateDetailDTO detailDTO : requestDTO.awardList()) {

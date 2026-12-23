@@ -38,6 +38,9 @@ public class WorkExperienceService {
         List<WorkExperience> experienceList = requestDTO.toEntityList(master);
 
         workExperienceRepository.saveAll(experienceList);
+        if (!experienceList.isEmpty()) {
+            master.markCareerAdded();
+        }
     }
 
     public void updateWorkExperienceInfo(String publicId, WorkExperienceUpdateRequestDTO requestDTO) {
@@ -55,6 +58,9 @@ public class WorkExperienceService {
                 .filter(we -> !requestExperienceIds.contains(we.getExperienceId()))
                 .toList();
         workExperienceRepository.deleteAll(toDelete);
+        if (!requestDTO.workExperienceList().isEmpty()) {
+            master.markCareerAdded();
+        }
 
         List<WorkExperience> toSave = new ArrayList<>();
         for(WorkExperienceUpdateDetailDTO detailDTO : requestDTO.workExperienceList()) {

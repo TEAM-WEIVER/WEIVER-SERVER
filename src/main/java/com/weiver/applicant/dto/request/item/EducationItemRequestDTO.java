@@ -47,7 +47,7 @@ public record EducationItemRequestDTO(
         YearMonth endDate,
 
         @Schema(description = "학적 상태", example = "ACTIVE",
-                allowableValues = {"GRADUATED", "LEAVE_OF_ABSENCE", "GRADUATION_POSTPONED", "ACTIVE"})
+                allowableValues = {"GRADUATED", "LEAVE_OF_ABSENCE", "GRADUATION_POSTPONED", "ACTIVE", "GRADUATION_EXPECTED"})
         @NotNull(message = "졸업 상태는 필수 입력값입니다.")
         Status status) {
 
