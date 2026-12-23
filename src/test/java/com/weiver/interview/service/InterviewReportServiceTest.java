@@ -5,6 +5,7 @@ import com.weiver.analysis.domain.TechnicalSkillReport;
 import com.weiver.analysis.repository.DetailAnalysisReportRepository;
 import com.weiver.analysis.repository.TechnicalSkillReportRepository;
 import com.weiver.analysis.service.CulturefitAxisService;
+import com.weiver.analysis.type.CulturefitStyle;
 import com.weiver.applicant.domain.Applicant;
 import com.weiver.global.exception.BusinessException;
 import com.weiver.global.exception.ErrorCode;
@@ -109,7 +110,8 @@ class InterviewReportServiceTest {
                 "logic", Map.of("score", 5, "evidence_ids", List.of("ev_0001")),
                 "problem_solving", Map.of("score", 4, "evidence_ids", List.of("ev_0001", "ev_0002")),
                 "consistency", Map.of("score", 4, "evidence_ids", List.of()),
-                "learning", Map.of("score", 5, "evidence_ids", List.of("ev_0002")),
+                "learning", Map.of("score", 5, "rationale", "새 기술을 익힌 과정을 구체적으로 설명했습니다.",
+                        "evidence_ids", List.of("ev_0002")),
                 "technical_accuracy", Map.of("score", 4, "rationale", "REST API의 개념을 정확하게 설명했습니다.",
                         "evidence_ids", List.of("ev_0001"))));
         skill.put("evidence", List.of(
@@ -157,9 +159,18 @@ class InterviewReportServiceTest {
                         tuple("logic", "논리성", 100, List.of("S_01_00")),
                         tuple("collaboration", "협업 및 팀워크", 60, List.of()),
                         tuple("adaptability", "대처능력", 60, List.of("S_02_00")));
+        // 평가 이유는 rationale이 있는 역량만 채워지고, 없으면 null이다
+        assertThat(result.skillFit().competencies())
+                .extracting(InterviewReportDetailResponseDTO.Competency::description)
+                .containsExactly("새 기술을 익힌 과정을 구체적으로 설명했습니다.", null, null, null, null, null);
+        // 성장가능성과 논리성이 둘 다 100%이면 고정 표시 순서가 앞선 성장가능성이 먼저다
+        assertThat(result.skillFit().competencySummary())
+                .isEqualTo("가장 높게 평가된 역량은 성장가능성(100%), 논리성(100%)입니다.");
         assertThat(result.skillFit().technicalAccuracy().level()).isEqualTo(4);
         assertThat(result.skillFit().technicalAccuracy().description()).isEqualTo("REST API의 개념을 정확하게 설명했습니다.");
         assertThat(result.cultureFit().culturefitStyle()).isEqualTo("공격적 혁신가");
+        assertThat(result.cultureFit().culturefitStyleDescription())
+                .isEqualTo(CulturefitStyle.AGGRESSIVE_INNOVATOR.getSummary());
         // 축 점수는 10개 가치로 다시 계산한다(쾌락은 성과·영향, AI와 같음):
         // 자율·혁신 (0.88+0.84)/2=0.86, 성과·영향 (0.72+0.80+0.80)/3=0.773, 안정·질서 0.38, 관계·공동체 0.61
         assertThat(result.cultureFit().axes())
@@ -206,10 +217,12 @@ class InterviewReportServiceTest {
         assertThat(result.postingPublicId()).isNull();
         assertThat(result.skillFit().overallScore()).isNull();
         assertThat(result.skillFit().competencies()).isEmpty();
+        assertThat(result.skillFit().competencySummary()).isNull();
         assertThat(result.skillFit().technicalAccuracy().level()).isNull();
         assertThat(result.skillFit().technicalAccuracy().description()).isNull();
         assertThat(result.skillFit().skillTags()).isEmpty();
         assertThat(result.cultureFit().culturefitStyle()).isNull();
+        assertThat(result.cultureFit().culturefitStyleDescription()).isNull();
         assertThat(result.cultureFit().axes()).isEmpty();
         assertThat(result.cultureFit().topTwoAxes()).isEmpty();
     }
@@ -306,8 +319,34 @@ class InterviewReportServiceTest {
         assertThat(result.skillFit().competencies())
                 .extracting(InterviewReportDetailResponseDTO.Competency::key)
                 .containsExactly("logic");
+        // 점수가 있는 역량이 1개면 요약 문장도 1개로 만든다
+        assertThat(result.skillFit().competencySummary()).isEqualTo("가장 높게 평가된 역량은 논리성(80%)입니다.");
         assertThat(result.skillFit().technicalAccuracy().level()).isNull();
         assertThat(result.skillFit().technicalAccuracy().description()).isEqualTo("기술 개념을 직접 묻지 않아 측정하지 못했습니다.");
+    }
+
+    @Test
+    @DisplayName("역량 요약 문장은 표시 순서가 아니라 퍼센트가 높은 순으로 상위 2개를 고른다")
+    void getReport_SummarizesTopTwoCompetenciesByPercentage() {
+        // given: 표시 순서는 성장가능성 → 논리성 → 대처능력이지만 퍼센트는 대처능력 100, 논리성 80, 성장가능성 60이다
+        Applicant applicant = applicant();
+        InterviewSession session = session(applicant, null, STARTED_AT);
+        Map<String, Object> skill = Map.of("criteria_summary", Map.of(
+                "learning", Map.of("score", 3), "logic", Map.of("score", 4), "adaptability", Map.of("score", 5)));
+        given(interviewSessionRepository.findByInterviewSessionIdAndApplicant_PublicId(
+                session.getInterviewSessionId(), APPLICANT_PUBLIC_ID)).willReturn(Optional.of(session));
+        given(detailAnalysisReportRepository.findByInterviewSession_InterviewSessionId(session.getInterviewSessionId()))
+                .willReturn(Optional.of(report(applicant, session, skill, null)));
+        given(technicalSkillReportRepository.findByApplicant_PublicId(APPLICANT_PUBLIC_ID))
+                .willReturn(Optional.empty());
+
+        // when
+        InterviewReportDetailResponseDTO result =
+                interviewReportService.getReport(APPLICANT_PUBLIC_ID, session.getInterviewSessionId());
+
+        // then
+        assertThat(result.skillFit().competencySummary())
+                .isEqualTo("가장 높게 평가된 역량은 대처능력(100%), 논리성(80%)입니다.");
     }
 
     @Test

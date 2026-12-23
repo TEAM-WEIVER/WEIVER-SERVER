@@ -14,6 +14,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * 역량 리포트 상세(가공 응답). 저장된 jsonb({@code skill_analysis}, {@code culture_analysis})를 화면 값으로 바꾼다.
@@ -56,6 +57,12 @@ public record InterviewReportDetailResponseDTO(
             @JsonProperty("competencies")
             List<Competency> competencies,
 
+            @Schema(description = "역량 요약 문장. 점수가 있는 역량 중 퍼센트가 높은 상위 2개로 서버가 만든다. "
+                    + "퍼센트가 같으면 `competencies` 순서가 앞선 역량이 먼저다. 점수가 있는 역량이 1개면 1개로 만들고, 없으면 null",
+                    nullable = true, example = "가장 높게 평가된 역량은 성장가능성(100%), 논리성(100%)입니다.")
+            @JsonProperty("competency_summary")
+            String competencySummary,
+
             @Schema(description = "기술 정확성. 객체는 항상 있고, 값이 없으면 안의 필드가 null이다")
             @JsonProperty("technical_accuracy")
             TechnicalAccuracy technicalAccuracy,
@@ -79,6 +86,11 @@ public record InterviewReportDetailResponseDTO(
             @Schema(description = "역량 점수(1~5 정수)를 퍼센트로 환산한 값(×20). 20, 40, 60, 80, 100 중 하나다", example = "80")
             @JsonProperty("percentage")
             int percentage,
+
+            @Schema(description = "AI의 평가 이유 문장(`criteria_summary.<키>.rationale`). 리포트에 값이 없으면 null",
+                    nullable = true, example = "새로운 기술을 익힌 과정을 구체적인 학습 방법과 함께 설명했습니다.")
+            @JsonProperty("description")
+            String description,
 
             @Schema(description = "이 역량의 근거가 된 질문 코드. 스크립트 API(`/transcript`)의 `skill[].question_code`와 같은 값이다. "
                     + "AI 근거 목록 순서이며 질문 순서와 다를 수 있다. 중복은 한 번만 들어간다. "
@@ -109,6 +121,12 @@ public record InterviewReportDetailResponseDTO(
                     + "좌표가 없으면 null", nullable = true, example = "공격적 혁신가")
             @JsonProperty("culturefit_style")
             String culturefitStyle,
+
+            @Schema(description = "컬처핏 스타일 설명문. 스타일마다 고정된 문장이다. `culturefit_style`이 null이면 null",
+                    nullable = true,
+                    example = "명확한 목표가 주어지면 스스로 실행 방식을 설계하고, 빠르게 행동해 결과를 만들어내는 지원자입니다.")
+            @JsonProperty("culturefit_style_description")
+            String culturefitStyleDescription,
 
             @Schema(description = "4개 문화 축 중 점수가 높은 상위 2개")
             @JsonProperty("top_two_axes")
@@ -183,19 +201,22 @@ public record InterviewReportDetailResponseDTO(
         Map<String, Object> cultureAnalysis = report.getCultureAnalysis();
         Map<String, Object> traits = cultureAnalysis == null ? null : asMap(cultureAnalysis.get("extracted_culturefit"));
         List<AxisDetail> axes = toAxes(axisScores, traits);
+        List<Competency> competencies = toCompetencies(report);
         return new InterviewReportDetailResponseDTO(
                 session.getInterviewSessionId(),
                 session.getJobPosting() == null ? null : session.getJobPosting().getPublicId(),
                 session.getCreateTime(),
                 new SkillFit(
                         report.getOverallScorePercentage(),
-                        toCompetencies(report),
+                        competencies,
+                        toCompetencySummary(competencies),
                         new TechnicalAccuracy(
                                 report.getCriterionScore(SkillCompetency.TECHNICAL_ACCURACY_KEY),
                                 report.getCriterionRationale(SkillCompetency.TECHNICAL_ACCURACY_KEY)),
                         skillTags == null ? List.of() : skillTags),
                 new CultureFit(
                         culturefitStyle == null ? null : culturefitStyle.getDescription(),
+                        culturefitStyle == null ? null : culturefitStyle.getSummary(),
                         toTopTwoAxes(axes, axisScores),
                         axes));
     }
@@ -210,10 +231,23 @@ public record InterviewReportDetailResponseDTO(
                         competency.getKey(),
                         competency.getDisplayName(),
                         SkillCompetency.toPercentage(score),
+                        report.getCriterionRationale(competency.getKey()),
                         report.getEvidenceQuestionCodes(competency.getKey())));
             }
         }
         return competencies;
+    }
+
+    private static String toCompetencySummary(List<Competency> competencies) {
+        if (competencies.isEmpty()) {
+            return null;
+        }
+        String top = competencies.stream()
+                .sorted(Comparator.comparingInt(Competency::percentage).reversed())
+                .limit(2)
+                .map(competency -> competency.name() + "(" + competency.percentage() + "%)")
+                .collect(Collectors.joining(", "));
+        return "가장 높게 평가된 역량은 " + top + "입니다.";
     }
 
     /** 축별 원점수 평균(0~1)과 extracted_culturefit(0~1)를 퍼센트로 바꾼다. */
