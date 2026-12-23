@@ -99,10 +99,14 @@ public class ResumeService {
         });
     }
 
-    /** #234용 조회 계약. 공고가 없거나 남의 것이면 JOB_POSTING_NOT_FOUND, 공고별 이력서가 없으면 RESUME_NOT_FOUND. */
+    /**
+     * #234용 조회 계약. 공고가 없거나 남의 것이면 JOB_POSTING_NOT_FOUND, 공고별 이력서가 없으면 RESUME_NOT_FOUND.
+     * 리포트 화면이 지원서 경력을 여기서 읽으므로 삭제한 공고도 허용한다(#277). 쓰기에는 쓰지 않는다.
+     */
     @Transactional(readOnly = true)
     public Resume requireApplicationResume(String applicantPublicId, String postingPublicId) {
-        ApplicantJobPosting posting = applicantJobPostingService.requireOwnedPosting(applicantPublicId, postingPublicId);
+        ApplicantJobPosting posting = applicantJobPostingService.requireOwnedPostingIncludingDeleted(
+                applicantPublicId, postingPublicId);
         return resumeRepository.findByJobPosting(posting)
                 .orElseThrow(() -> new BusinessException(ErrorCode.RESUME_NOT_FOUND));
     }

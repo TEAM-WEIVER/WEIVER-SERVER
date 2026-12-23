@@ -34,7 +34,8 @@ public class PostingInterviewController {
 
     @Operation(
             summary = "공고별 면접 세션 목록",
-            description = "내 지원 공고로 시작한 면접 세션을 최근 시작순으로 돌려준다. 세션이 없으면 빈 배열이다.\n\n"
+            description = "내 지원 공고로 시작한 면접 세션을 최근 시작순으로 돌려준다. 세션이 없으면 빈 배열이다. "
+                    + "역량 리포트의 회차 선택에 쓰므로 삭제한 공고도 조회할 수 있다.\n\n"
                     + "- `overall_score`: 그 세션 리포트의 기술핏 총점(0~100 척도, 실제 20~100). 리포트 상세의 `skill_fit.overall_score`와 같은 값. 리포트가 없거나 점수가 있는 기준이 없으면 null\n"
                     + "- 401 `UNAUTHORIZED` / 403 `FORBIDDEN`(구직자 아님) / 404 `JOB_POSTING_NOT_FOUND`(없거나 타인 공고)"
     )

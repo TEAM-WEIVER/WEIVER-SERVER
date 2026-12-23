@@ -4,9 +4,12 @@ import com.weiver.applicant.domain.Applicant;
 import com.weiver.applicant.service.ApplicantProvider;
 import com.weiver.global.exception.BusinessException;
 import com.weiver.global.exception.ErrorCode;
+import com.weiver.interview.repository.InterviewSessionRepository;
+import com.weiver.interview.type.InterviewSessionStatus;
 import com.weiver.jobposting.domain.ApplicantJobPosting;
 import com.weiver.jobposting.dto.request.ApplicantJobPostingNoteRequestDTO;
 import com.weiver.jobposting.repository.ApplicantJobPostingRepository;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -14,11 +17,16 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.BDDMockito.then;
+import static org.mockito.Mockito.never;
 
 @ExtendWith(MockitoExtension.class)
 class ApplicantJobPostingServiceTest {
@@ -28,6 +36,8 @@ class ApplicantJobPostingServiceTest {
 
     @Mock private ApplicantJobPostingRepository repository;
     @Mock private ApplicantProvider applicantProvider;
+    @Mock private PostingEditLockService editLock;
+    @Mock private InterviewSessionRepository interviewSessions;
 
     @InjectMocks private ApplicantJobPostingService service;
 
@@ -102,6 +112,67 @@ class ApplicantJobPostingServiceTest {
                 .isInstanceOf(BusinessException.class)
                 .extracting("code")
                 .isEqualTo(ErrorCode.JOB_POSTING_NOT_FOUND);
+    }
+
+    @Test
+    @DisplayName("삭제: 진행 중인 분석·면접이 없으면 삭제 시각을 채우고 행은 지우지 않는다")
+    void delete_HidesPosting() {
+        // given
+        ApplicantJobPosting posting = posting("노트");
+        givenLockedPosting(posting);
+        given(editLock.stateOf(posting)).willReturn(new PostingEditLockService.LockState(true, true, false));
+        given(interviewSessions.existsByJobPostingAndSessionStatusIn(posting, InterviewSessionStatus.AWAITING_AI))
+                .willReturn(false);
+
+        // when
+        service.delete(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID);
+
+        // then
+        assertThat(posting.isDeleted()).isTrue();
+        then(repository).should(never()).delete(any());
+    }
+
+    @Test
+    @DisplayName("삭제: JD·서류 분석이 진행 중이면 POSTING_ANALYSIS_IN_PROGRESS로 거부한다")
+    void delete_RejectsWhileAnalyzing() {
+        // given
+        ApplicantJobPosting posting = posting(null);
+        givenLockedPosting(posting);
+        given(editLock.stateOf(posting)).willReturn(new PostingEditLockService.LockState(true, false, true));
+
+        // when & then
+        assertThatThrownBy(() -> service.delete(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID))
+                .isInstanceOf(BusinessException.class)
+                .extracting("code")
+                .isEqualTo(ErrorCode.POSTING_ANALYSIS_IN_PROGRESS);
+        assertThat(posting.isDeleted()).isFalse();
+    }
+
+    @Test
+    @DisplayName("삭제한 공고: 조회·쓰기·재삭제는 JOB_POSTING_NOT_FOUND이고, 리포트 화면용 조회와 노트는 된다")
+    void deletedPosting_OnlyReportAccess() {
+        // given
+        ApplicantJobPosting posting = posting("노트");
+        posting.delete(LocalDateTime.now());
+        givenOwnedPosting(posting);
+        givenLockedPosting(posting);
+
+        // when & then
+        List<ThrowingCallable> blocked = List.of(
+                () -> service.requireOwnedPosting(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID),
+                () -> service.requireOwnedPostingForUpdate(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID),
+                () -> service.requireOwnedPostingForDocumentEdit(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID),
+                () -> service.delete(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID));
+        for (ThrowingCallable call : blocked) {
+            assertThatThrownBy(call)
+                    .isInstanceOf(BusinessException.class)
+                    .extracting("code")
+                    .isEqualTo(ErrorCode.JOB_POSTING_NOT_FOUND);
+        }
+        assertThat(service.requireOwnedPostingIncludingDeleted(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID)).isSameAs(posting);
+        assertThat(service.getNote(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID).note()).isEqualTo("노트");
+        assertThat(service.updateNote(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID,
+                new ApplicantJobPostingNoteRequestDTO("새 노트")).note()).isEqualTo("새 노트");
     }
 
     private void givenLockedPosting(ApplicantJobPosting posting) {

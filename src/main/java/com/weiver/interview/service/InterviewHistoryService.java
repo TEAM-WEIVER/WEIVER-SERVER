@@ -34,10 +34,12 @@ public class InterviewHistoryService {
 
     /**
      * 본인 공고를 확인한 뒤(404 JOB_POSTING_NOT_FOUND) 그 공고로 시작한 세션을 최근 시작순으로 돌려준다.
+     * 역량 리포트의 회차 선택에 쓰므로 삭제한 공고도 허용한다(#277).
      * 리포트가 있는 세션에는 기술핏 총점(0~100, {@link DetailAnalysisReport#getOverallScorePercentage()})을 붙이고, 없으면 null이다.
      */
     public List<InterviewSessionSummaryResponseDTO> listByPosting(String applicantPublicId, String postingPublicId) {
-        ApplicantJobPosting posting = applicantJobPostingService.requireOwnedPosting(applicantPublicId, postingPublicId);
+        ApplicantJobPosting posting = applicantJobPostingService.requireOwnedPostingIncludingDeleted(
+                applicantPublicId, postingPublicId);
         List<InterviewSession> sessions =
                 interviewSessionRepository.findAllByJobPostingOrderByCreateTimeDescInterviewIdDesc(posting);
         if (sessions.isEmpty()) {
