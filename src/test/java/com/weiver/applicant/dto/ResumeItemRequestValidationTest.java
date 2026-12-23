@@ -49,19 +49,19 @@ class ResumeItemRequestValidationTest {
                 .hasSize(5);
     }
 
-    private WorkExperienceItemRequestDTO experience(EmploymentStatus status, LocalDate end) {
+    private WorkExperienceItemRequestDTO experience(EmploymentStatus status, YearMonth end) {
         return new WorkExperienceItemRequestDTO("회사", "사원", EmploymentType.FULL_TIME, status,
-                LocalDate.of(2020, 1, 1), end, "업무", null);
+                YearMonth.of(2020, 1), end, "업무", null);
     }
 
     @Test
-    @DisplayName("경력: 재직중이면 퇴사일이 없어야 하고, 퇴사면 입사일 이후(같은 날 포함) 퇴사일이 필수다")
+    @DisplayName("경력: 재직중이면 퇴사일이 없어야 하고, 퇴사면 입사 년월 이후(같은 달 포함) 퇴사 년월이 필수다")
     void experience_EndDateRules() {
         assertThat(validator.validate(experience(EmploymentStatus.EMPLOYED, null))).isEmpty();
-        assertThat(validator.validate(experience(EmploymentStatus.EMPLOYED, LocalDate.of(2021, 1, 1)))).isNotEmpty();
+        assertThat(validator.validate(experience(EmploymentStatus.EMPLOYED, YearMonth.of(2021, 1)))).isNotEmpty();
         assertThat(validator.validate(experience(EmploymentStatus.RESIGNED, null))).isNotEmpty();
-        assertThat(validator.validate(experience(EmploymentStatus.RESIGNED, LocalDate.of(2020, 1, 1)))).isEmpty();
-        assertThat(validator.validate(experience(EmploymentStatus.RESIGNED, LocalDate.of(2019, 12, 31)))).isNotEmpty();
+        assertThat(validator.validate(experience(EmploymentStatus.RESIGNED, YearMonth.of(2020, 1)))).isEmpty();
+        assertThat(validator.validate(experience(EmploymentStatus.RESIGNED, YearMonth.of(2019, 12)))).isNotEmpty();
     }
 
     @Test

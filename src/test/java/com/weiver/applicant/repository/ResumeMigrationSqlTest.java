@@ -177,7 +177,7 @@ class ResumeMigrationSqlTest {
         educationRepository.save(Education.create(existingApplication, education("공고별 대학")));
         workExperienceRepository.save(WorkExperience.create(existingApplication, new WorkExperienceItemRequestDTO(
                 "공고별 회사", "사원", EmploymentType.FULL_TIME, EmploymentStatus.EMPLOYED,
-                LocalDate.of(2024, 1, 1), null, "업무", true)));
+                YearMonth.of(2024, 1), null, "업무", true)));
         insertLegacyEducation(existing, "레거시 대학 2");
         // 이미 재직 상태가 있는 행은 퇴사일과 무관하게 그대로 둔다.
         insertLegacyExperience(existing, "상태 있는 레거시", LocalDate.of(2021, 1, 1), "EMPLOYED");

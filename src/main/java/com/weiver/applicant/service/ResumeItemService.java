@@ -55,7 +55,12 @@ public class ResumeItemService {
     }
 
     public void deleteEducation(ResumeScope scope, Long educationId) {
-        educationRepository.delete(findEducation(scope, educationId));
+        Education education = findEducation(scope, educationId);
+        Resume resume = education.getResume();
+        educationRepository.delete(education);
+        if (!educationRepository.existsByResume(resume)) {
+            resume.markIncomplete();
+        }
     }
 
     private Education findEducation(ResumeScope scope, Long educationId) {
@@ -67,15 +72,17 @@ public class ResumeItemService {
     // ===================== 경력 =====================
 
     public WorkExperienceDetailResponseDTO addExperience(ResumeScope scope, WorkExperienceItemRequestDTO request) {
-        WorkExperience experience = workExperienceRepository.save(WorkExperience.create(resumeForAdd(scope), request));
-        return WorkExperienceDetailResponseDTO.from(experience);
+        Resume resume = resumeForAdd(scope);
+        WorkExperience experience = workExperienceRepository.save(WorkExperience.create(resume, request));
+        resume.markCareerAdded();
+        return WorkExperienceDetailResponseDTO.fromResume(experience);
     }
 
     public WorkExperienceDetailResponseDTO updateExperience(ResumeScope scope, Long experienceId,
                                                             WorkExperienceItemRequestDTO request) {
         WorkExperience experience = findExperience(scope, experienceId);
         experience.update(request);
-        return WorkExperienceDetailResponseDTO.from(experience);
+        return WorkExperienceDetailResponseDTO.fromResume(experience);
     }
 
     public void deleteExperience(ResumeScope scope, Long experienceId) {
@@ -91,7 +98,9 @@ public class ResumeItemService {
     // ===================== 자격증 =====================
 
     public CertificateDetailResponseDTO addCertificate(ResumeScope scope, CertificateItemRequestDTO request) {
-        Certificate certificate = certificateRepository.save(Certificate.create(resumeForAdd(scope), request));
+        Resume resume = resumeForAdd(scope);
+        Certificate certificate = certificateRepository.save(Certificate.create(resume, request));
+        resume.markCertificateAdded();
         return CertificateDetailResponseDTO.from(certificate);
     }
 
@@ -115,7 +124,9 @@ public class ResumeItemService {
     // ===================== 수상 =====================
 
     public AwardDetailResponseDTO addAward(ResumeScope scope, AwardItemRequestDTO request) {
-        Award award = awardRepository.save(Award.create(resumeForAdd(scope), request));
+        Resume resume = resumeForAdd(scope);
+        Award award = awardRepository.save(Award.create(resume, request));
+        resume.markAwardAdded();
         return AwardDetailResponseDTO.from(award);
     }
 
@@ -148,7 +159,7 @@ public class ResumeItemService {
     /** 수정·삭제 대상. 마스터가 없으면 만들지 않고 그 항목이 없는 것으로 답한다. */
     private Resume resumeForEdit(ResumeScope scope, ErrorCode itemNotFound) {
         if (scope.isMaster()) {
-            return resumeService.findMaster(applicantProvider.findByPublicId(scope.applicantPublicId()))
+            return resumeService.findMasterForUpdate(applicantProvider.findByPublicId(scope.applicantPublicId()))
                     .orElseThrow(() -> new BusinessException(itemNotFound));
         }
         return resumeService.requireApplicationResumeForUpdate(scope.applicantPublicId(), scope.postingPublicId());

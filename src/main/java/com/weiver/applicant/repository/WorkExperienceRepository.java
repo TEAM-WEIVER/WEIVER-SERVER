@@ -14,7 +14,11 @@ import java.util.Optional;
 @Repository
 public interface WorkExperienceRepository extends JpaRepository<WorkExperience, Long> {
 
-    List<WorkExperience> findAllByResumeOrderByStartDateDesc(Resume resume);
+    /** 입사일은 월 단위라 같은 값이 흔하다. 나중에 넣은 항목을 앞에 두어 순서를 고정한다(#276). */
+    @Query("select w from WorkExperience w where w.resume = :resume order by w.startDate desc, w.experienceId desc")
+    List<WorkExperience> findAllByResumeOrderByStartDateDesc(@Param("resume") Resume resume);
+
+    boolean existsByResume(Resume resume);
 
     /** 항목은 항상 이력서와 함께 찾는다. 다른 이력서 소속이면 비어 있다. */
     Optional<WorkExperience> findByExperienceIdAndResume(Long experienceId, Resume resume);
@@ -23,7 +27,7 @@ public interface WorkExperienceRepository extends JpaRepository<WorkExperience, 
     @Query("""
             select w from WorkExperience w
             where w.applicant = :applicant and w.resume.resumeType = com.weiver.applicant.type.ResumeType.MASTER
-            order by w.startDate desc
+            order by w.startDate desc, w.experienceId desc
             """)
     List<WorkExperience> findAllInMasterByApplicantOrderByStartDateDesc(@Param("applicant") Applicant applicant);
 

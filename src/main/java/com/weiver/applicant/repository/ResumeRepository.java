@@ -4,7 +4,9 @@ import com.weiver.applicant.domain.Applicant;
 import com.weiver.applicant.domain.Resume;
 import com.weiver.applicant.type.ResumeType;
 import com.weiver.jobposting.domain.ApplicantJobPosting;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -18,6 +20,17 @@ public interface ResumeRepository extends JpaRepository<Resume, Long> {
 
     /** MASTER는 유일 제약으로 구직자당 1벌이다. APPLICATION 조회에는 쓰지 않는다. */
     Optional<Resume> findByApplicantAndResumeType(Applicant applicant, ResumeType resumeType);
+
+    /**
+     * 마스터를 바꾸거나 복사할 때 쓴다. 마스터 행을 잠가 항목 쓰기와 '해당 없음'·작성 완료 저장을 직렬화한다(#276).
+     * 잠금 뒤의 값을 읽도록 그 트랜잭션에서 마스터를 처음 읽는 조회여야 한다.
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            select r from Resume r
+            where r.applicant = :applicant and r.resumeType = com.weiver.applicant.type.ResumeType.MASTER
+            """)
+    Optional<Resume> findMasterForUpdate(@Param("applicant") Applicant applicant);
 
     Optional<Resume> findByJobPosting(ApplicantJobPosting jobPosting);
 

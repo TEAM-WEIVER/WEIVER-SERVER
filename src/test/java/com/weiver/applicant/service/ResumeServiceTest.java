@@ -104,7 +104,7 @@ class ResumeServiceTest {
     void getOrCreateMaster_InsertsThenReloads() {
         // given
         Resume master = Resume.master(applicant);
-        given(resumeRepository.findByApplicantAndResumeType(applicant, ResumeType.MASTER))
+        given(resumeRepository.findMasterForUpdate(applicant))
                 .willReturn(Optional.empty(), Optional.of(master));
 
         // when
@@ -120,7 +120,7 @@ class ResumeServiceTest {
     void getOrCreateMaster_Existing_NoInsert() {
         // given
         Resume master = Resume.master(applicant);
-        given(resumeRepository.findByApplicantAndResumeType(applicant, ResumeType.MASTER)).willReturn(Optional.of(master));
+        given(resumeRepository.findMasterForUpdate(applicant)).willReturn(Optional.of(master));
 
         // when
         Resume result = resumeService.getOrCreateMaster(applicant);
@@ -248,7 +248,7 @@ class ResumeServiceTest {
         Award award = Award.create(master, new AwardItemRequestDTO("상", "기관", LocalDate.of(2024, 1, 1), "설명"));
         given(applicantJobPostingService.requireOwnedPostingForDocumentEdit(APPLICANT_ID, POSTING_ID)).willReturn(posting);
         given(resumeRepository.saveAndFlush(any(Resume.class))).willAnswer(invocation -> invocation.getArgument(0));
-        given(resumeRepository.findByApplicantAndResumeType(applicant, ResumeType.MASTER)).willReturn(Optional.of(master));
+        given(resumeRepository.findMasterForUpdate(applicant)).willReturn(Optional.of(master));
         given(educationRepository.findAllByResumeOrderByEducationIdAsc(master)).willReturn(List.of(original));
         given(awardRepository.findAllByResumeOrderByAwardIdAsc(master)).willReturn(List.of(award));
 
@@ -272,7 +272,7 @@ class ResumeServiceTest {
         // given
         given(applicantJobPostingService.requireOwnedPostingForDocumentEdit(APPLICANT_ID, POSTING_ID)).willReturn(posting);
         given(resumeRepository.saveAndFlush(any(Resume.class))).willAnswer(invocation -> invocation.getArgument(0));
-        given(resumeRepository.findByApplicantAndResumeType(applicant, ResumeType.MASTER)).willReturn(Optional.empty());
+        given(resumeRepository.findMasterForUpdate(applicant)).willReturn(Optional.empty());
 
         // when
         resumeService.createApplicationResume(APPLICANT_ID, POSTING_ID, new ResumeCreateRequestDTO(ResumeSource.MASTER));

@@ -62,6 +62,8 @@ public enum ErrorCode {
     // ===================== RESUME =====================
     RESUME_NOT_FOUND("RESUME_NOT_FOUND", HttpStatus.NOT_FOUND, "이력서를 찾을 수 없습니다."),
     RESUME_ALREADY_EXISTS("RESUME_ALREADY_EXISTS", HttpStatus.CONFLICT, "이미 이 공고의 이력서가 있습니다."),
+    RESUME_SECTION_NOT_EMPTY("RESUME_SECTION_NOT_EMPTY", HttpStatus.CONFLICT, "항목이 있는 섹션은 '해당 없음'으로 바꿀 수 없습니다."),
+    RESUME_INCOMPLETE("RESUME_INCOMPLETE", HttpStatus.CONFLICT, "학력을 1건 이상 입력해야 작성 완료할 수 있습니다."),
     EDUCATION_NOT_FOUND("EDUCATION_NOT_FOUND", HttpStatus.NOT_FOUND, "학력 정보를 찾을 수 없습니다."),
     CERTIFICATION_NOT_FOUND("CERTIFICATION_NOT_FOUND", HttpStatus.NOT_FOUND, "자격증 정보를 찾을 수 없습니다."),
     AWARD_NOT_FOUND("AWARD_NOT_FOUND", HttpStatus.NOT_FOUND, "수상 이력을 찾을 수 없습니다."),

@@ -1,5 +1,6 @@
 package com.weiver.applicant.dto.request.item;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.weiver.applicant.type.EmploymentStatus;
 import com.weiver.applicant.type.EmploymentType;
@@ -8,7 +9,7 @@ import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 
-import java.time.LocalDate;
+import java.time.YearMonth;
 
 @Schema(description = "이력서 경력 한 칸 저장 요청 DTO (추가·수정 공용, 항목 전체 값)")
 public record WorkExperienceItemRequestDTO(
@@ -30,12 +31,14 @@ public record WorkExperienceItemRequestDTO(
         @NotNull(message = "재직 상태는 필수 입력값입니다.")
         EmploymentStatus employmentStatus,
 
-        @Schema(description = "입사 날짜", example = "2019-03-01", type = "string")
+        @Schema(description = "입사 년월 (yyyy-MM). 그달 1일로 저장한다", example = "2019-03", type = "string")
         @NotNull(message = "입사 날짜는 필수 입력값입니다.")
-        LocalDate startDate,
+        @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = "yyyy-MM", timezone = "Asia/Seoul")
+        YearMonth startDate,
 
-        @Schema(description = "퇴사 날짜 (재직중이면 비움, 퇴사면 필수)", example = "2024-08-01", type = "string", nullable = true)
-        LocalDate endDate,
+        @Schema(description = "퇴사 년월 (yyyy-MM, 재직중이면 비움, 퇴사면 필수)", example = "2024-08", type = "string", nullable = true)
+        @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = "yyyy-MM", timezone = "Asia/Seoul")
+        YearMonth endDate,
 
         @Schema(description = "담당 업무", example = "백엔드 API 개발")
         @NotBlank(message = "담당 업무는 필수 입력값입니다.")

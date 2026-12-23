@@ -35,6 +35,9 @@ public class CertificateService {
         List<Certificate> certificateList = requestDTO.toEntityList(master);
 
         certificateRepository.saveAll(certificateList);
+        if (!certificateList.isEmpty()) {
+            master.markCertificateAdded();
+        }
     }
 
 
@@ -53,6 +56,9 @@ public class CertificateService {
                 .filter(certificate -> !requestCertificateIds.contains(certificate.getCertificateId()))
                 .toList();
         certificateRepository.deleteAll(toDelete);
+        if (!requestDTO.certificateList().isEmpty()) {
+            master.markCertificateAdded();
+        }
 
         List<Certificate> toSave = new ArrayList<>();
         for(CertificateUpdateDetailDTO detailDTO : requestDTO.certificateList()) {
