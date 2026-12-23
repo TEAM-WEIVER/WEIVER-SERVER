@@ -14,6 +14,8 @@ import java.util.Optional;
 @Repository
 public interface ApplicantJobPostingRepository extends JpaRepository<ApplicantJobPosting, Long> {
 
+    // 단건 조회는 삭제한 공고(#277)도 돌려준다. 삭제 여부는 ApplicantJobPostingService가 판정한다.
+
     // 소유자 조건은 하위 쿼리에서 검사해 쓰기 잠금이 지원자 행까지 확장되지 않게 한다.
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("""
@@ -41,7 +43,7 @@ public interface ApplicantJobPostingRepository extends JpaRepository<ApplicantJo
     @Query("select p from ApplicantJobPosting p where p.jobPostingId = :jobPostingId")
     Optional<ApplicantJobPosting> findByIdForUpdate(@Param("jobPostingId") Long jobPostingId);
 
-    List<ApplicantJobPosting> findAllByApplicant_PublicIdAndApplicant_DeletedFalseOrderByJobPostingIdDesc(
+    List<ApplicantJobPosting> findAllByApplicant_PublicIdAndApplicant_DeletedFalseAndDeletedAtIsNullOrderByJobPostingIdDesc(
             String applicantPublicId);
 
     Optional<ApplicantJobPosting> findByPublicIdAndApplicant_PublicIdAndApplicant_DeletedFalse(

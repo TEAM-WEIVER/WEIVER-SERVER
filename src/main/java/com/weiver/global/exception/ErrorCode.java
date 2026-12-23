@@ -98,6 +98,7 @@ public enum ErrorCode {
     POSTING_ANALYSIS_NOT_AVAILABLE("POSTING_ANALYSIS_NOT_AVAILABLE", HttpStatus.CONFLICT, "현재 상태에서는 분석을 요청할 수 없습니다."),
     POSTING_JD_LOCKED("POSTING_JD_LOCKED", HttpStatus.CONFLICT, "JD 분석이 완료된 공고는 수정할 수 없습니다."),
     POSTING_DOCUMENTS_LOCKED("POSTING_DOCUMENTS_LOCKED", HttpStatus.CONFLICT, "서류 분석이 완료된 공고의 지원 서류는 수정할 수 없습니다."),
+    POSTING_INTERVIEW_IN_PROGRESS("POSTING_INTERVIEW_IN_PROGRESS", HttpStatus.CONFLICT, "면접 결과를 처리 중인 공고는 삭제할 수 없습니다. 잠시 후 다시 시도해 주세요."),
 
     // ===================== INTERVIEW =====================
     INTERVIEW_SESSION_NOT_FOUND("INTERVIEW_SESSION_NOT_FOUND", HttpStatus.NOT_FOUND, "면접 세션을 찾을 수 없습니다."),

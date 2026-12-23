@@ -53,7 +53,7 @@ class InterviewHistoryServiceTest {
         ApplicantJobPosting posting = posting(applicant);
         InterviewSession newer = session(applicant, posting, InterviewSessionStatus.REPORT_COMPLETED, STARTED_AT.plusHours(1));
         InterviewSession older = session(applicant, posting, InterviewSessionStatus.FINISHED, STARTED_AT);
-        given(applicantJobPostingService.requireOwnedPosting(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID)).willReturn(posting);
+        given(applicantJobPostingService.requireOwnedPostingIncludingDeleted(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID)).willReturn(posting);
         given(interviewSessionRepository.findAllByJobPostingOrderByCreateTimeDescInterviewIdDesc(posting))
                 .willReturn(List.of(newer, older));
 
@@ -78,7 +78,7 @@ class InterviewHistoryServiceTest {
         ApplicantJobPosting posting = posting(applicant);
         InterviewSession withReport = session(applicant, posting, InterviewSessionStatus.REPORT_COMPLETED, STARTED_AT.plusHours(1));
         InterviewSession withoutReport = session(applicant, posting, InterviewSessionStatus.FINISHED, STARTED_AT);
-        given(applicantJobPostingService.requireOwnedPosting(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID)).willReturn(posting);
+        given(applicantJobPostingService.requireOwnedPostingIncludingDeleted(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID)).willReturn(posting);
         given(interviewSessionRepository.findAllByJobPostingOrderByCreateTimeDescInterviewIdDesc(posting))
                 .willReturn(List.of(withReport, withoutReport));
         given(detailAnalysisReportRepository.findAllByInterviewSession_JobPosting(posting))
@@ -103,7 +103,7 @@ class InterviewHistoryServiceTest {
     void listByPosting_ReturnsEmptyList() {
         // given
         ApplicantJobPosting posting = posting(applicant());
-        given(applicantJobPostingService.requireOwnedPosting(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID)).willReturn(posting);
+        given(applicantJobPostingService.requireOwnedPostingIncludingDeleted(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID)).willReturn(posting);
         given(interviewSessionRepository.findAllByJobPostingOrderByCreateTimeDescInterviewIdDesc(posting))
                 .willReturn(List.of());
 
@@ -115,7 +115,7 @@ class InterviewHistoryServiceTest {
     @DisplayName("V2: 타인·미존재 공고면 JOB_POSTING_NOT_FOUND이고 세션을 조회하지 않는다")
     void listByPosting_RejectsNotOwnedPosting() {
         // given
-        given(applicantJobPostingService.requireOwnedPosting(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID))
+        given(applicantJobPostingService.requireOwnedPostingIncludingDeleted(APPLICANT_PUBLIC_ID, POSTING_PUBLIC_ID))
                 .willThrow(new BusinessException(ErrorCode.JOB_POSTING_NOT_FOUND));
 
         // when & then

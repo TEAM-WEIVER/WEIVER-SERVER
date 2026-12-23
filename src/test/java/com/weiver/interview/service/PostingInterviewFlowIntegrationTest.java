@@ -324,6 +324,7 @@ class PostingInterviewFlowIntegrationTest {
     @Autowired private InterviewFlowService flow;
     @Autowired private InterviewReportCompletedHandler reportHandler;
     @Autowired private InterviewHistoryService history;
+    @Autowired private InterviewReportService reportService;
     @Autowired private ApplicantJobPostingService postings;
     @Autowired private ResumeService resumes;
     @Autowired private ResumeItemService resumeItems;
@@ -719,6 +720,120 @@ class PostingInterviewFlowIntegrationTest {
             // then: 커밋된 성공 결과로 시작한다.
             UUID sessionId = started(wire.frames());
             assertQuestionRequest(nextRequest(EventType.INTERVIEW_QUESTION_REQUESTED, sessionId), posting, "FRONTEND");
+            assertAiQueueEmpty();
+        }
+    }
+
+    @Test
+    @DisplayName("#277: 실제 분석·면접이 AI 응답을 기다리면 삭제를 거부하고, 리포트까지 나온 공고는 삭제해도 리포트 화면 조회가 모두 된다")
+    void deletePosting_RejectsWhileAwaitingAiAndKeepsReport() throws Exception {
+        // given: 분석 진행 중에는 삭제할 수 없다
+        Applicant applicant = newApplicant();
+        String user = applicant.getPublicId();
+        String posting = newPosting(applicant);
+        String jdEventId = requestJd(applicant, posting);
+        assertBusiness(() -> postings.delete(user, posting), ErrorCode.POSTING_ANALYSIS_IN_PROGRESS);
+        String documentEventId = documentRequestAfterJd(applicant, posting, jdEventId);
+        assertBusiness(() -> postings.delete(user, posting), ErrorCode.POSTING_ANALYSIS_IN_PROGRESS);
+        replyDocument(posting, documentEventId, "DEVELOPER", "BACKEND", "none", null);
+
+        try (Wire wire = connect(applicant)) {
+            // 첫 질문을 기다리는 동안에도 삭제할 수 없다
+            UUID sessionId = start(wire.session(), wire.frames(), posting);
+            assertBusiness(() -> postings.delete(user, posting), ErrorCode.POSTING_INTERVIEW_IN_PROGRESS);
+            finishInterview(wire, applicant, sessionId, posting, "BACKEND", 3);
+
+            // when
+            postings.delete(user, posting);
+
+            // then: 리포트 화면이 쓰는 조회는 모두 된다
+            HttpHeaders headers = new HttpHeaders();
+            headers.setBearerAuth(tokens.createAccessToken(user, UserRole.APPLICANT, 0));
+            assertThat(reportService.listReports(user)).singleElement().satisfies(report -> {
+                assertThat(report.postingPublicId()).isEqualTo(posting);
+                assertThat(report.companyName()).isEqualTo("회사");
+                assertThat(report.latestInterviewSessionId()).isEqualTo(sessionId);
+            });
+            assertThat(get(headers, "/api/interviews/" + sessionId + "/report").at("/skill_fit/overall_score").isNumber())
+                    .isTrue();
+            assertThat(get(headers, "/api/interviews/" + sessionId + "/transcript").toString()).contains("답변 1");
+            assertThat(get(headers, "/api/job-postings/" + posting + "/interviews")).hasSize(1);
+            assertThat(postings.detail(user, posting).companyName()).isEqualTo("회사");
+            assertThat(resumes.getApplicationResume(user, posting).postingPublicId()).isEqualTo(posting);
+
+            // 새 작업은 모두 없는 공고로 거절한다
+            assertThat(postings.list(user)).isEmpty();
+            assertStartRejected(wire, posting, "JOB_POSTING_NOT_FOUND", ErrorCode.JOB_POSTING_NOT_FOUND.defaultMessage);
+            for (Runnable write : List.<Runnable>of(
+                    () -> postings.delete(user, posting),
+                    () -> resumeItems.addEducation(ResumeScope.application(user, posting), education("대학교")),
+                    () -> resumes.createApplicationResume(user, posting, new ResumeCreateRequestDTO(ResumeSource.EMPTY)),
+                    () -> essays.saveFinal(user, posting, essay("변경")),
+                    () -> attachPortfolio(user, posting),
+                    () -> analysisRequests.request(user, posting))) {
+                assertBusiness(write, ErrorCode.JOB_POSTING_NOT_FOUND);
+            }
+            assertAiQueueEmpty();
+        }
+    }
+
+    @Test
+    @DisplayName("#277: 답변 도중인 면접은 공고를 삭제해도 이어서 리포트까지 완료할 수 있다")
+    void deletePosting_KeepsAnsweringSessionUsable() throws Exception {
+        // given
+        Applicant applicant = newApplicant();
+        String user = applicant.getPublicId();
+        String posting = newPosting(applicant);
+        succeedAnalysis(applicant, posting, "DEVELOPER", "BACKEND");
+
+        try (Wire wire = connect(applicant)) {
+            UUID sessionId = start(wire.session(), wire.frames(), posting);
+            JsonNode request = nextRequest(EventType.INTERVIEW_QUESTION_REQUESTED, sessionId);
+            reply(request, EventType.INTERVIEW_QUESTION_GENERATED, new InterviewQuestionGeneratedData(
+                    applicant.getApplicantId(), sessionId, "S_01_00", 1, "질문 1"));
+            frame(wire.frames(), "QUESTION_READY");
+
+            // when: 답변을 기다리는 동안 삭제한다
+            postings.delete(user, posting);
+
+            // then
+            wire.session().send("/app/interviews/" + sessionId + "/answers",
+                    Map.of("question_code", "S_01_00", "sequence", 1, "answer", "답변 1"));
+            frame(wire.frames(), "ANSWER_ACCEPTED");
+            completeReport(wire, applicant, sessionId,
+                    nextRequest(EventType.INTERVIEW_QUESTION_REQUESTED, sessionId), 2, posting, 4);
+            assertThat(reportService.listReports(user)).hasSize(1);
+        }
+        assertDlqEmpty();
+    }
+
+    @Test
+    @DisplayName("#277: 삭제가 공고를 잠그고 있으면 면접 시작은 커밋을 기다렸다가 JOB_POSTING_NOT_FOUND로 거절된다")
+    void start_WaitsForDeletionAndIsRejected() throws Exception {
+        // given
+        Applicant applicant = newApplicant();
+        String posting = newPosting(applicant);
+        succeedAnalysis(applicant, posting, "DEVELOPER", "BACKEND");
+        Rows before = rows();
+
+        try (Wire wire = connect(applicant)) {
+            inTransaction(() -> {
+                postings.delete(applicant.getPublicId(), posting);
+                Integer lockHolder = jdbcTemplate.queryForObject("select pg_backend_pid()", Integer.class);
+
+                // when
+                wire.session().send("/app/interviews/start",
+                        Map.of("interview_type", "TECHNICAL", "posting_public_id", posting));
+                await().atMost(Duration.ofSeconds(10)).until(() -> jdbcTemplate.queryForObject("""
+                        select count(*) from pg_stat_activity
+                        where wait_event_type = 'Lock' and ? = any(pg_blocking_pids(pid))
+                          and query like '%applicant_job_postings%'
+                        """, Integer.class, lockHolder) == 1);
+            });
+
+            // then
+            assertThat(frame(wire.frames(), "ERROR").path("error_code").asText()).isEqualTo("JOB_POSTING_NOT_FOUND");
+            assertThat(rows()).isEqualTo(before);
             assertAiQueueEmpty();
         }
     }

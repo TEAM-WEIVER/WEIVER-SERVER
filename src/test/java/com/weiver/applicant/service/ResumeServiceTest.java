@@ -134,7 +134,7 @@ class ResumeServiceTest {
     @DisplayName("공고 소유 확인이 실패하면 JOB_POSTING_NOT_FOUND를 그대로 전파한다")
     void requireApplicationResume_ForeignPosting_JobPostingNotFound() {
         // given
-        given(applicantJobPostingService.requireOwnedPosting(APPLICANT_ID, POSTING_ID))
+        given(applicantJobPostingService.requireOwnedPostingIncludingDeleted(APPLICANT_ID, POSTING_ID))
                 .willThrow(new BusinessException(ErrorCode.JOB_POSTING_NOT_FOUND));
 
         // when & then
@@ -147,7 +147,7 @@ class ResumeServiceTest {
     @DisplayName("공고는 내 것이지만 공고별 이력서가 없으면 RESUME_NOT_FOUND다")
     void requireApplicationResume_NoResume_ResumeNotFound() {
         // given
-        given(applicantJobPostingService.requireOwnedPosting(APPLICANT_ID, POSTING_ID)).willReturn(posting);
+        given(applicantJobPostingService.requireOwnedPostingIncludingDeleted(APPLICANT_ID, POSTING_ID)).willReturn(posting);
         given(resumeRepository.findByJobPosting(posting)).willReturn(Optional.empty());
 
         // when & then
@@ -161,7 +161,7 @@ class ResumeServiceTest {
     void getApplicationResume_ReturnsItems() {
         // given
         Resume resume = Resume.application(applicant, posting);
-        given(applicantJobPostingService.requireOwnedPosting(APPLICANT_ID, POSTING_ID)).willReturn(posting);
+        given(applicantJobPostingService.requireOwnedPostingIncludingDeleted(APPLICANT_ID, POSTING_ID)).willReturn(posting);
         given(resumeRepository.findByJobPosting(posting)).willReturn(Optional.of(resume));
         given(educationRepository.findAllByResumeOrderByEducationIdAsc(resume))
                 .willReturn(List.of(Education.create(resume, educationDto())));

@@ -36,6 +36,8 @@ import com.weiver.jobposting.service.PostingEditLockService;
 import com.weiver.jobposting.service.ApplicantJobPostingService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.autoconfigure.domain.EntityScan;
@@ -184,6 +186,82 @@ class PostingInterviewHttpTest {
     }
 
     @Test
+    @DisplayName("#277: 삭제한 공고는 목록에서 빠지고 수정·재삭제는 404이며, 공고 상세·면접 목록·세션 상세·노트는 그대로 쓸 수 있다")
+    void deletedPostingKeepsReports() {
+        // given: 리포트가 있는 면접, 답변 도중 나간 면접, 제출하지 않은 면접이 있는 공고
+        Applicant owner = applicants.save(Applicant.builder().email("http-delete-owner@example.test").build());
+        Applicant other = applicants.save(Applicant.builder().email("http-delete-other@example.test").build());
+        HttpHeaders ownerHeaders = authHeaders(owner.getPublicId(), UserRole.APPLICANT);
+        String deletedId = createPosting(ownerHeaders, "삭제할 회사");
+        String keptId = createPosting(ownerHeaders, "남길 회사");
+        ApplicantJobPosting posting = postings.findByPublicIdAndApplicant_PublicIdAndApplicant_DeletedFalse(
+                deletedId, owner.getPublicId()).orElseThrow();
+        InterviewSession reported = session(owner, posting, InterviewSessionStatus.REPORT_COMPLETED, LocalDateTime.of(2026, 12, 1, 9, 0));
+        session(owner, posting, InterviewSessionStatus.QUESTION_READY, LocalDateTime.of(2026, 12, 2, 9, 0));
+        session(owner, posting, InterviewSessionStatus.FINISHED, LocalDateTime.of(2026, 12, 3, 9, 0));
+        reports.save(DetailAnalysisReport.builder().applicant(owner).interviewSession(reported)
+                .skillAnalysis(Map.of("criteria_summary", Map.of("logic", Map.of("score", 4)))).build());
+        String path = POSTINGS + "/" + deletedId;
+
+        // 타인은 삭제할 수 없다
+        assertError(send(authHeaders(other.getPublicId(), UserRole.APPLICANT), HttpMethod.DELETE, path, null),
+                HttpStatus.NOT_FOUND, "JOB_POSTING_NOT_FOUND");
+
+        // when
+        ok(send(ownerHeaders, HttpMethod.DELETE, path, null));
+
+        // then: 목록에서 빠지고 바꿀 수 없다
+        JsonNode list = ok(exchange(ownerHeaders, POSTINGS));
+        assertThat(list).hasSize(1);
+        assertThat(list.get(0).path("postingPublicId").asText()).isEqualTo(keptId);
+        assertError(send(ownerHeaders, HttpMethod.PATCH, path, "{\"companyName\":\"변경\"}"),
+                HttpStatus.NOT_FOUND, "JOB_POSTING_NOT_FOUND");
+        assertError(send(ownerHeaders, HttpMethod.DELETE, path, null), HttpStatus.NOT_FOUND, "JOB_POSTING_NOT_FOUND");
+
+        // 리포트 화면이 쓰는 데이터는 남는다
+        assertThat(ok(exchange(ownerHeaders, path)).path("companyName").asText()).isEqualTo("삭제할 회사");
+        assertThat(ok(exchange(ownerHeaders, path + "/interviews"))).hasSize(3);
+        JsonNode detail = ok(exchange(ownerHeaders, "/api/interviews/" + reported.getInterviewSessionId()));
+        assertThat(detail.path("posting_public_id").asText()).isEqualTo(deletedId);
+        assertThat(detail.path("report").isNull()).isFalse();
+        assertThat(reports.findAllWithPostingByApplicantPublicId(owner.getPublicId())).singleElement()
+                .satisfies(report -> assertThat(report.getInterviewSession().getJobPosting().getCompanyName())
+                        .isEqualTo("삭제할 회사"));
+        ok(send(ownerHeaders, HttpMethod.PUT, path + "/note", "{\"note\":\"리포트 메모\"}"));
+        assertThat(ok(exchange(ownerHeaders, path + "/note")).path("note").asText()).isEqualTo("리포트 메모");
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = InterviewSessionStatus.class,
+            names = {"WAITING_FOR_QUESTION", "TRANSCRIPT_SAVE_REQUESTED", "REPORT_REQUESTED"})
+    @DisplayName("#277: 면접이 AI 응답을 기다리면 삭제는 409 POSTING_INTERVIEW_IN_PROGRESS이고 공고는 남는다")
+    void deleteRejectedWhileInterviewAwaitsAi(InterviewSessionStatus status) {
+        // given
+        Applicant owner = applicants.save(Applicant.builder().email("http-delete-" + status + "@example.test").build());
+        HttpHeaders ownerHeaders = authHeaders(owner.getPublicId(), UserRole.APPLICANT);
+        String postingId = createPosting(ownerHeaders, "회사");
+        session(owner, postings.findByPublicIdAndApplicant_PublicIdAndApplicant_DeletedFalse(
+                postingId, owner.getPublicId()).orElseThrow(), status, LocalDateTime.of(2026, 12, 1, 9, 0));
+
+        // when & then
+        assertError(send(ownerHeaders, HttpMethod.DELETE, POSTINGS + "/" + postingId, null),
+                HttpStatus.CONFLICT, "POSTING_INTERVIEW_IN_PROGRESS");
+        ok(exchange(ownerHeaders, POSTINGS + "/" + postingId));
+    }
+
+    @Test
+    @DisplayName("#277: 공고 삭제는 비인증 401 UNAUTHORIZED, 기업 계정 403 FORBIDDEN이다")
+    void deleteRejectsUnauthenticatedAndCompany() {
+        String path = POSTINGS + "/" + UUID.randomUUID();
+        HttpHeaders unauthenticated = authHeaders(UUID.randomUUID().toString(), UserRole.APPLICANT);
+        unauthenticated.remove(HttpHeaders.AUTHORIZATION);
+
+        assertError(send(unauthenticated, HttpMethod.DELETE, path, null), HttpStatus.UNAUTHORIZED, "UNAUTHORIZED");
+        assertError(send(authHeaders(UUID.randomUUID().toString(), UserRole.COMPANY), HttpMethod.DELETE, path, null),
+                HttpStatus.FORBIDDEN, "FORBIDDEN");
+    }
+
+    @Test
     @DisplayName("V6: 두 GET 모두 비인증은 401 UNAUTHORIZED, 기업 계정은 403 FORBIDDEN이다")
     void rejectsUnauthenticatedAndCompany() {
         HttpHeaders companyHeaders = authHeaders(UUID.randomUUID().toString(), UserRole.COMPANY);
@@ -243,7 +321,11 @@ class PostingInterviewHttpTest {
     }
 
     private ResponseEntity<JsonNode> exchange(HttpHeaders headers, String path) {
-        return http.exchange(path, HttpMethod.GET, new HttpEntity<>(null, headers), JsonNode.class);
+        return send(headers, HttpMethod.GET, path, null);
+    }
+
+    private ResponseEntity<JsonNode> send(HttpHeaders headers, HttpMethod method, String path, String body) {
+        return http.exchange(path, method, new HttpEntity<>(body, headers), JsonNode.class);
     }
 
     private JsonNode ok(ResponseEntity<JsonNode> response) {

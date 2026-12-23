@@ -11,6 +11,7 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -22,6 +23,10 @@ public interface InterviewSessionRepository extends JpaRepository<InterviewSessi
 
     /** 공고별 세션 목록: 최근 시작순, 시작 시각이 같으면 나중에 만든 행이 먼저다. */
     List<InterviewSession> findAllByJobPostingOrderByCreateTimeDescInterviewIdDesc(ApplicantJobPosting jobPosting);
+
+    /** 공고 삭제 전 검사용: 그 공고로 시작한 세션 중 해당 상태인 것이 있는지. */
+    boolean existsByJobPostingAndSessionStatusIn(
+            ApplicantJobPosting jobPosting, Collection<InterviewSessionStatus> sessionStatuses);
 
     /** 본인 세션 상세. 타인 세션은 비어 있는 결과로 돌려 존재를 숨긴다. */
     @EntityGraph(attributePaths = "jobPosting")

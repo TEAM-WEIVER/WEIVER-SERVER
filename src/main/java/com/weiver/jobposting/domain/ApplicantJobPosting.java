@@ -6,6 +6,7 @@ import jakarta.persistence.*;
 import lombok.*;
 import org.hibernate.annotations.ColumnDefault;
 
+import java.time.LocalDateTime;
 import java.util.UUID;
 
 @Entity
@@ -46,6 +47,18 @@ public class ApplicantJobPosting extends BaseTimeEntity {
     @ColumnDefault("1")
     @Column(name = "jd_version", nullable = false)
     private int jdVersion = 1;
+
+    /** 구직자가 공고를 삭제한 시각(#277). 행과 하위 데이터는 남기고 숨기기만 한다. NULL이면 삭제하지 않은 공고다. */
+    @Column(name = "deleted_at")
+    private LocalDateTime deletedAt;
+
+    public boolean isDeleted() {
+        return deletedAt != null;
+    }
+
+    public void delete(LocalDateTime now) {
+        this.deletedAt = now;
+    }
 
     /** URL과 노트는 JD 분석 입력에 포함되지 않는다. 한 번의 수정에서는 버전을 최대 한 번 올린다. */
     public boolean update(String companyName, String positionName, String description, String url) {
