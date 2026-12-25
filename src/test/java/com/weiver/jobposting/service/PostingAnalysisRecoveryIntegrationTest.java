@@ -31,9 +31,11 @@ import com.weiver.jobposting.event.dto.PostingDocumentAnalysisCompletedData;
 import com.weiver.jobposting.event.dto.PostingDocumentAnalysisRequestedData;
 import com.weiver.jobposting.event.dto.PostingJdAnalysisCompletedData;
 import com.weiver.jobposting.event.dto.PostingJdAnalysisRequestedData;
+import com.weiver.jobposting.event.handler.PostingAnalysisStatusCheckCompletedHandler;
 import com.weiver.jobposting.event.handler.PostingDocumentAnalysisCompletedHandler;
 import com.weiver.jobposting.event.handler.PostingJdAnalysisCompletedHandler;
 import com.weiver.jobposting.repository.ApplicantJobPostingRepository;
+import com.weiver.jobposting.repository.PostingAnalysisCheckRepository;
 import com.weiver.jobposting.repository.PostingAnalysisAttemptRepository;
 import com.weiver.jobposting.repository.PostingDocumentAnalysisRepository;
 import com.weiver.jobposting.repository.PostingDocumentSubmissionRepository;
@@ -121,6 +123,8 @@ import static org.awaitility.Awaitility.await;
                 "weiver.rabbitmq.spring-dlq=spring.domain.events.dlq",
                 "weiver.rabbitmq.ai-queue=ai.domain.events.queue",
                 "weiver.rabbitmq.ai-dlq=ai.domain.events.dlq",
+                "weiver.posting-analysis.recovery.check-interval=1m",
+                "weiver.posting-analysis.recovery.check-ttl=3m",
                 "weiver.posting-analysis.recovery.jd-delay-threshold=5m",
                 "weiver.posting-analysis.recovery.document-delay-threshold=10m",
                 "weiver.posting-analysis.recovery.treat-not-found-as-failed=false"
@@ -154,6 +158,9 @@ class PostingAnalysisRecoveryIntegrationTest {
     @EnableJpaRepositories("com.weiver")
     @EnableConfigurationProperties({RabbitMqProperties.class, PostingAnalysisRecoveryProperties.class})
     @Import({
+            PostingAnalysisCheckScheduler.class,
+            PostingAnalysisCheckRepository.class,
+            PostingAnalysisStatusCheckCompletedHandler.class,
             PostingAnalysisAttemptService.class,
             PostingAnalysisPublishHelper.class,
             PostingEditLockService.class,
@@ -188,6 +195,12 @@ class PostingAnalysisRecoveryIntegrationTest {
         @ServiceConnection
         RabbitMQContainer rabbit() {
             return new RabbitMQContainer("rabbitmq:4.2.6-management");
+        }
+
+        @Bean
+        @ServiceConnection(name = "redis")
+        org.testcontainers.containers.GenericContainer<?> redis() {
+            return new org.testcontainers.containers.GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
         }
 
         @Bean
@@ -1514,5 +1527,107 @@ class PostingAnalysisRecoveryIntegrationTest {
                 .extracting(PostingAnalysisAttempt::getEventId).contains(active).doesNotContain(removed);
         assertThat(attempts.findDelayedByDeadlineOrRequestedAt(Stage.JD, now, now.minusMinutes(5)))
                 .extracting(PostingAnalysisAttempt::getEventId).contains(active).doesNotContain(removed);
+    }
+
+    @Autowired
+    private PostingAnalysisCheckScheduler scheduler;
+
+    @Test
+    void delayedJdCheckRecoversOriginalAndStartsDocumentsOnce() {
+        var owner = newApplicant();
+        var posting = newPosting(owner);
+        var submission = createSubmission(posting, 1, null);
+        String original = UUID.randomUUID().toString();
+        var at = OffsetDateTime.now().minusDays(2);
+        tx.executeWithoutResult(status -> attemptService.openJdAttempt(
+                postings.findByIdForUpdate(posting.getJobPostingId()).orElseThrow(), submission, original, at)
+                .orElseThrow());
+
+        scheduler.scan(Stage.JD, at.plusMinutes(4));
+        assertThat(rabbit.receive(rabbitProperties.aiQueue(), 200)).isNull();
+        scheduler.scan(Stage.JD, at.plusMinutes(6));
+        String check = readCheck(original, "JD", posting);
+        scheduler.scan(Stage.JD, at.plusMinutes(7));
+        assertThat(rabbit.receive(rabbitProperties.aiQueue(), 200)).isNull();
+
+        Map<String, Object> response = Map.of("original_event_id", original, "stage", "JD", "status", "SUCCEEDED",
+                "jd_result", Map.of("applicant_id", owner.getApplicantId(), "posting_public_id", posting.getPublicId(),
+                        "jd_version", 1, "outcome", "SUCCEEDED", "jd_status", "INSUFFICIENT"));
+        publishResult(EventType.POSTING_ANALYSIS_STATUS_CHECK_COMPLETED, original, response);
+        publishResult(EventType.POSTING_ANALYSIS_STATUS_CHECK_COMPLETED, check,
+                Map.of("original_event_id", original, "stage", "JD", "status", "NOT_FOUND"));
+        awaitBrokerProcessed();
+        assertThat(attempts.findByEventId(original).orElseThrow().isRequested()).isTrue();
+
+        publishResult(EventType.POSTING_ANALYSIS_STATUS_CHECK_COMPLETED, check, response);
+        publishResult(EventType.POSTING_ANALYSIS_STATUS_CHECK_COMPLETED, check, response);
+        awaitBrokerProcessed();
+        assertThat(attemptService.acceptedEventId(posting.getJobPostingId(), Stage.JD)).contains(original);
+        Message document = rabbit.receive(rabbitProperties.aiQueue(), 3000);
+        assertThat(document).isNotNull();
+        assertThat(readTree(document.getBody()).path("event_type").asText())
+                .isEqualTo("POSTING_DOCUMENT_ANALYSIS_REQUESTED");
+        assertThat(rabbit.receive(rabbitProperties.aiQueue(), 300)).isNull();
+    }
+
+    @Test
+    void delayedDocumentCheckConfirmsFailureWithoutRetryingAnalysis() {
+        var owner = newApplicant();
+        var posting = newPosting(owner);
+        String jd = createAcceptedJd(posting, JdStatus.OK);
+        var submission = createSubmission(posting, 1, null);
+        String original = UUID.randomUUID().toString();
+        var at = OffsetDateTime.now().minusDays(2);
+        tx.executeWithoutResult(status -> attemptService.openDocumentAttempt(
+                postings.findByIdForUpdate(posting.getJobPostingId()).orElseThrow(), submission, original, at)
+                .orElseThrow());
+        scheduler.scan(Stage.DOCUMENT, at.plusMinutes(11));
+        String check = readCheck(original, "DOCUMENT", posting);
+        publishResult(EventType.POSTING_ANALYSIS_STATUS_CHECK_COMPLETED, check,
+                Map.of("original_event_id", original, "stage", "DOCUMENT", "status", "FAILED",
+                        "document_result", Map.of("applicant_id", owner.getApplicantId(),
+                                "posting_public_id", posting.getPublicId(), "jd_version", 1,
+                                "submission_version", 1, "outcome", "FAILED",
+                                "error", Map.of("stage", "ANALYZE", "code", "AI_CONFIRMED_FAIL"))));
+        awaitBrokerProcessed();
+        assertThat(attempts.findByEventId(original).orElseThrow().isFailed()).isTrue();
+        assertThat(attemptService.acceptedEventId(posting.getJobPostingId(), Stage.JD)).contains(jd);
+        assertThat(evaluateLocked(posting.getJobPostingId(), OffsetDateTime.now()).decision())
+                .isEqualTo(PostingAnalysisActionDecision.RETRY_DOCUMENT);
+        assertThat(rabbit.receive(rabbitProperties.aiQueue(), 300)).isNull();
+    }
+
+    @Autowired
+    private PostingAnalysisCheckRepository checks;
+
+    @Test
+    void expiredLookupDoesNotAuthorizeLateReplyOrConsumeOriginalAnalysis() {
+        String original = delayedJd(newApplicant());
+        String oldCheck = UUID.randomUUID().toString();
+        String currentCheck = UUID.randomUUID().toString();
+        assertThat(checks.reserve("JD", original, oldCheck, Duration.ofMillis(200))).isTrue();
+        await().atMost(Duration.ofSeconds(5)).until(() ->
+                checks.reserve("JD", original, currentCheck, Duration.ofMinutes(1)));
+        assertThat(checks.matches("JD", original, oldCheck)).isFalse();
+        assertThat(checks.matches("DOCUMENT", original, currentCheck)).isFalse();
+        assertThat(checks.matches("JD", original, currentCheck)).isTrue();
+        assertThat(attempts.findByEventId(original).orElseThrow().isRequested()).isTrue();
+    }
+
+    private String readCheck(String original, String stage, ApplicantJobPosting posting) {
+        Message message = rabbit.receive(rabbitProperties.aiQueue(), 3000);
+        assertThat(message).isNotNull();
+        assertThat(message.getMessageProperties().getReceivedRoutingKey())
+                .isEqualTo("posting.analysis.status.check.requested");
+        JsonNode body = readTree(message.getBody());
+        assertThat(body.path("event_type").asText()).isEqualTo("POSTING_ANALYSIS_STATUS_CHECK_REQUESTED");
+        assertThat(body.at("/data/original_event_id").asText()).isEqualTo(original);
+        assertThat(body.at("/data/stage").asText()).isEqualTo(stage);
+        assertThat(body.at("/data/posting_public_id").asText()).isEqualTo(posting.getPublicId());
+        assertThat(body.at("/data/jd_version").asInt()).isEqualTo(1);
+        assertThat(body.at("/data/submission_version").asInt()).isEqualTo(1);
+        String check = body.path("event_id").asText();
+        assertThat(check).isNotBlank().isNotEqualTo(original);
+        return check;
     }
 }

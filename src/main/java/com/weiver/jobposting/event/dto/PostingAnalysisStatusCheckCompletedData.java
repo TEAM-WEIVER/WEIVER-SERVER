@@ -3,7 +3,7 @@ package com.weiver.jobposting.event.dto;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 /**
- * [계약 초안 · AI 미합의] 원 요청 event_id 기준 AI 처리 상태 및 저장 결과 대조 회신 payload.
+ * 원 요청 event_id 기준 AI 처리 상태 및 저장 결과 대조 회신 payload.
  *
  * <p>AI가 이미 성공 결과를 보관하고 있으면 {@link LookupStatus#SUCCEEDED}와 함께 기존 완료 결과 DTO를 돌려주어
  * 재분석 없이 기존 결과를 재사용할 수 있게 한다.

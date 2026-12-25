@@ -28,6 +28,7 @@ import org.springframework.util.StringUtils;
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -232,6 +233,12 @@ public class PostingAnalysisReconciliationService {
     private Long resolvePostingId(String eventId) {
         return attempts.findPostingIdByEventId(eventId)
                 .or(() -> attemptService.restoreMissingAttempt(eventId)).orElse(null);
+    }
+
+    /** 비동기 대조 발행 직전에 지연·소유자·최신 시도를 다시 확인한다. 외부 I/O는 트랜잭션 밖에서 한다. */
+    Optional<PostingAnalysisStatusCheckRequestedData> prepareAsyncCheck(String eventId, OffsetDateTime now) {
+        PreparedCheck check = writeTx.execute(status -> prepareCheck(eventId, now));
+        return Optional.ofNullable(check.request());
     }
 
     private PreparedCheck prepareCheck(String eventId, OffsetDateTime now) {

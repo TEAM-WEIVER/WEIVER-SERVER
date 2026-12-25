@@ -9,10 +9,11 @@ Redis 7(로컬 `docker-compose`, 운영은 관리형). 이 프로젝트에서 Re
 `@Cacheable`/`@CacheEvict`/`RedisCacheManager`/`@EnableCaching`을 **쓰지 않는다.** 대신
 `RedisTemplate<String, String>`을 감싼 `@Repository` 클래스로 **TTL 있는 임시 키-값**을 직접 다룬다.
 
-용도는 현재 **인증·토큰 상태**와 **인증 요청 횟수 제한**뿐이다:
+용도는 현재 **인증·토큰 상태**, **인증 요청 횟수 제한**, **공고 분석 상태 조회 ID**뿐이다:
 - JWT 리프레시 토큰 / 액세스 토큰 블랙리스트 / 토큰 버전 (`global/security/jwt/repository`)
 - 이메일 인증 코드·검증 토큰·시도 횟수 / 회원가입 토큰 (`auth/repository`)
 - 인증번호 발송 횟수 / 로그인 시도 횟수·차단 (`auth/repository`)
+- 지연된 공고 분석의 상태 조회 ID (`jobposting/repository`)
 
 ---
 
@@ -167,6 +168,7 @@ redisTemplate.execute(new SessionCallback<RefreshTokenRotationResult>() {
 | 이메일 코드/검증/시도 | `applicant:email:code:` / `:verified:` / `:attempts:` + 값 | 코드/이메일/카운트 | 있음(시도는 30분 고정 창) |
 | 인증번호 발송 제한 | `applicant:email:send:minute:<email>` / `applicant:email:send:hour:<email>` | 카운트 | 1분 / 1시간 고정 창 |
 | 로그인 시도·차단 | `login:attempts:<role_lower>:<식별자>` / `login:blocked:<role_lower>:<식별자>` | 카운트 / `"1"` | 15분 창 / 15분 차단 |
+| 공고 분석 상태 조회 | `posting:analysis:check:<JD\|DOCUMENT>:<원 요청 event_id>` | 조회 요청 event_id | `check-ttl` 설정값 |
 
 > ⚠️ **기존 키 접두어의 대소문자가 일관적이지 않다**(`refresh:` 소문자 vs `BLACKLIST:` 대문자,
 > `token-version`은 role을 소문자화하지 않음). **새 키는 소문자 콜론 네임스페이스**(`refresh:`처럼)로

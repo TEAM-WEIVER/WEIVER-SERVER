@@ -5,9 +5,9 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import java.time.OffsetDateTime;
 
 /**
- * [계약 초안 · AI 미합의] 지연된 공고별 분석 시도의 처리 상태를 원 요청 event_id 기준으로 AI에 대조 요청하는 payload.
+ * 지연된 공고별 분석 시도의 처리 상태를 원 요청 event_id 기준으로 AI에 대조 요청하는 payload.
  *
- * <p>실제 EventType·RabbitMQ 토폴로지에는 연결하지 않으며, AI 측과 대조 방식(이벤트/조회)을 합의한 뒤 정식 계약으로 전환한다.
+ * <p>조회 요청마다 새 event_id를 사용한다. original_event_id로 기존 결과만 조회하며 재분석하지 않는다.
  */
 public record PostingAnalysisStatusCheckRequestedData(
         @JsonProperty("original_event_id") String originalEventId,
