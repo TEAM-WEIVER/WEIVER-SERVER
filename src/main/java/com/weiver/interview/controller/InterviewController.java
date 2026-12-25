@@ -133,7 +133,7 @@ public class InterviewController {
                     + "- `skill_fit.competency_summary`: 퍼센트 상위 2개 역량으로 서버가 만든 요약 문장. 역량이 없으면 null\n"
                     + "- `skill_fit.technical_accuracy`: 항상 있는 객체. 기술 정확성 등급(`level`, 1~5 또는 null)과 "
                     + "평가 이유(`description`). `level`이 null이면 `description`은 측정하지 못한 이유\n"
-                    + "- `skill_fit.skill_tags`: 기술스택 키워드(지원자 단위의 현재 값)\n"
+                    + "- `skill_fit.skill_tags`: 이 면접에서 나온 기술스택 키워드. 없거나 면접별 저장 이전의 리포트면 빈 배열\n"
                     + "- `culture_fit.culturefit_style`: 이 세션의 좌표로 판정한 스타일. "
                     + "`culturefit_style_description`은 그 스타일의 고정 설명문(스타일이 없으면 null)\n"
                     + "- `culture_fit.axes`: 4개 문화 축과 하위 가치의 퍼센트, `top_two_axes`: 점수 상위 2개 축\n"

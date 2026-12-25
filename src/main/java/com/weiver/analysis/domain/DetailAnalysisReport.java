@@ -56,6 +56,14 @@ public class DetailAnalysisReport extends BaseTimeEntity {
     @Column(name = "culture_analysis", columnDefinition = "jsonb")
     private Map<String, Object> cultureAnalysis; // 컬처핏 분석 결과
 
+    /**
+     * INTERVIEW_REPORT_COMPLETED 이벤트의 {@code skill_tags}. 이 면접에서 나온 태그이며 다른 면접이 바꾸지 않는다(#281).
+     * 태그가 없으면 빈 목록이고, null은 이 컬럼이 생기기 전에 저장된 리포트다.
+     * */
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "skill_tags", columnDefinition = "jsonb")
+    private List<String> skillTags; // 이 면접의 스킬 태그
+
     @ToString.Exclude
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "applicant_id", nullable = false)
@@ -147,8 +155,10 @@ public class DetailAnalysisReport extends BaseTimeEntity {
         return value instanceof Map<?, ?> map ? (Map<String, Object>) map : null;
     }
 
-    public void updateAnalysis(Map<String, Object> skillAnalysis, Map<String, Object> cultureAnalysis) {
+    public void updateAnalysis(
+            Map<String, Object> skillAnalysis, Map<String, Object> cultureAnalysis, List<String> skillTags) {
         this.skillAnalysis = skillAnalysis;
         this.cultureAnalysis = cultureAnalysis;
+        this.skillTags = skillTags;
     }
 }

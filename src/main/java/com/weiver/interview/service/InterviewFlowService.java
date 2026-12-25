@@ -308,12 +308,13 @@ public class InterviewFlowService {
     /**
      * AI 최종 평가 결과를 interview_session_id 기준으로 저장하거나 갱신한다.
      *
-     * <p>저장 대상은 세 군데다.
+     * <p>저장 대상은 다음과 같다.
      * <ul>
      *   <li>{@code DetailAnalysisReport.skillAnalysis} — {@code evaluation} 원문(criteria_summary, evidence 등. overall_score는 항상 null)</li>
      *   <li>{@code DetailAnalysisReport.cultureAnalysis} — {@code extracted_culturefit}, AI가 보낸
      *       {@code culture_axis}(x/y 좌표), 서버가 파생한 {@code culture_axis_scores}(4축 원점수 평균)</li>
-     *   <li>{@code TechnicalSkillReport} 스킬 태그 · {@code CultureReport} 컬처핏 스타일</li>
+     *   <li>{@code DetailAnalysisReport.skillTags} — 이 면접의 {@code skill_tags}(없으면 빈 목록). 리포트 상세가 읽는다</li>
+     *   <li>지원자 단위 {@code TechnicalSkillReport} 스킬 태그 · {@code CultureReport} 컬처핏 스타일</li>
      * </ul>
      *
      * <p>지원자 단위 리포트는 여러 세션의 회신과 공통 분석 완료가 함께 쓰므로 지원자 행을 잠가 직렬화한다.
@@ -357,15 +358,17 @@ public class InterviewFlowService {
     ) {
         Map<String, Object> skillAnalysis = new LinkedHashMap<>(data.evaluation());
         Map<String, Object> cultureAnalysis = toCultureAnalysis(data);
+        List<String> skillTags = data.skillTags() == null ? List.of() : data.skillTags();
 
         detailAnalysisReportRepository.findByInterviewSession_InterviewSessionId(data.interviewSessionId())
                 .ifPresentOrElse(
-                        report -> report.updateAnalysis(skillAnalysis, cultureAnalysis),
+                        report -> report.updateAnalysis(skillAnalysis, cultureAnalysis, skillTags),
                         () -> detailAnalysisReportRepository.save(DetailAnalysisReport.builder()
                                 .applicant(applicant)
                                 .interviewSession(session)
                                 .skillAnalysis(skillAnalysis)
                                 .cultureAnalysis(cultureAnalysis)
+                                .skillTags(skillTags)
                                 .build())
                 );
     }

@@ -1,9 +1,7 @@
 package com.weiver.interview.service;
 
 import com.weiver.analysis.domain.DetailAnalysisReport;
-import com.weiver.analysis.domain.TechnicalSkillReport;
 import com.weiver.analysis.repository.DetailAnalysisReportRepository;
-import com.weiver.analysis.repository.TechnicalSkillReportRepository;
 import com.weiver.analysis.service.CulturefitAxisService;
 import com.weiver.analysis.type.CulturefitStyle;
 import com.weiver.applicant.domain.Applicant;
@@ -48,7 +46,6 @@ class InterviewReportServiceTest {
 
     @Mock private InterviewSessionRepository interviewSessionRepository;
     @Mock private DetailAnalysisReportRepository detailAnalysisReportRepository;
-    @Mock private TechnicalSkillReportRepository technicalSkillReportRepository;
     @Spy private CulturefitAxisService culturefitAxisService = new CulturefitAxisService();
 
     @InjectMocks private InterviewReportService interviewReportService;
@@ -131,10 +128,7 @@ class InterviewReportServiceTest {
         given(interviewSessionRepository.findByInterviewSessionIdAndApplicant_PublicId(
                 session.getInterviewSessionId(), APPLICANT_PUBLIC_ID)).willReturn(Optional.of(session));
         given(detailAnalysisReportRepository.findByInterviewSession_InterviewSessionId(session.getInterviewSessionId()))
-                .willReturn(Optional.of(report(applicant, session, skill, culture)));
-        given(technicalSkillReportRepository.findByApplicant_PublicId(APPLICANT_PUBLIC_ID))
-                .willReturn(Optional.of(TechnicalSkillReport.builder()
-                        .applicant(applicant).skillTags(List.of("Jira", "Figma")).build()));
+                .willReturn(Optional.of(report(applicant, session, skill, culture, List.of("Jira", "Figma"))));
 
         // when
         InterviewReportDetailResponseDTO result =
@@ -199,15 +193,13 @@ class InterviewReportServiceTest {
     @Test
     @DisplayName("상세는 값이 비어 있어도 실패하지 않는다: 점수·스타일은 null, 역량·축·키워드는 빈 목록이다")
     void getReport_HandlesMissingValues() {
-        // given: 공고 없는 기존 세션, 내용이 빈 리포트, 기술 리포트 없음
+        // given: 공고 없는 기존 세션, 내용이 빈 리포트(면접별 태그도 null)
         Applicant applicant = applicant();
         InterviewSession legacy = session(applicant, null, STARTED_AT);
         given(interviewSessionRepository.findByInterviewSessionIdAndApplicant_PublicId(
                 legacy.getInterviewSessionId(), APPLICANT_PUBLIC_ID)).willReturn(Optional.of(legacy));
         given(detailAnalysisReportRepository.findByInterviewSession_InterviewSessionId(legacy.getInterviewSessionId()))
                 .willReturn(Optional.of(report(applicant, legacy, Map.of(), null)));
-        given(technicalSkillReportRepository.findByApplicant_PublicId(APPLICANT_PUBLIC_ID))
-                .willReturn(Optional.empty());
 
         // when
         InterviewReportDetailResponseDTO result =
@@ -239,8 +231,6 @@ class InterviewReportServiceTest {
                 session.getInterviewSessionId(), APPLICANT_PUBLIC_ID)).willReturn(Optional.of(session));
         given(detailAnalysisReportRepository.findByInterviewSession_InterviewSessionId(session.getInterviewSessionId()))
                 .willReturn(Optional.of(report(applicant, session, Map.of(), culture)));
-        given(technicalSkillReportRepository.findByApplicant_PublicId(APPLICANT_PUBLIC_ID))
-                .willReturn(Optional.empty());
 
         // when
         InterviewReportDetailResponseDTO result =
@@ -274,8 +264,6 @@ class InterviewReportServiceTest {
                 session.getInterviewSessionId(), APPLICANT_PUBLIC_ID)).willReturn(Optional.of(session));
         given(detailAnalysisReportRepository.findByInterviewSession_InterviewSessionId(session.getInterviewSessionId()))
                 .willReturn(Optional.of(report(applicant, session, Map.of(), culture)));
-        given(technicalSkillReportRepository.findByApplicant_PublicId(APPLICANT_PUBLIC_ID))
-                .willReturn(Optional.empty());
 
         // when
         InterviewReportDetailResponseDTO result =
@@ -307,8 +295,6 @@ class InterviewReportServiceTest {
                 session.getInterviewSessionId(), APPLICANT_PUBLIC_ID)).willReturn(Optional.of(session));
         given(detailAnalysisReportRepository.findByInterviewSession_InterviewSessionId(session.getInterviewSessionId()))
                 .willReturn(Optional.of(report(applicant, session, skill, null)));
-        given(technicalSkillReportRepository.findByApplicant_PublicId(APPLICANT_PUBLIC_ID))
-                .willReturn(Optional.empty());
 
         // when
         InterviewReportDetailResponseDTO result =
@@ -337,8 +323,6 @@ class InterviewReportServiceTest {
                 session.getInterviewSessionId(), APPLICANT_PUBLIC_ID)).willReturn(Optional.of(session));
         given(detailAnalysisReportRepository.findByInterviewSession_InterviewSessionId(session.getInterviewSessionId()))
                 .willReturn(Optional.of(report(applicant, session, skill, null)));
-        given(technicalSkillReportRepository.findByApplicant_PublicId(APPLICANT_PUBLIC_ID))
-                .willReturn(Optional.empty());
 
         // when
         InterviewReportDetailResponseDTO result =
@@ -362,8 +346,6 @@ class InterviewReportServiceTest {
                 session.getInterviewSessionId(), APPLICANT_PUBLIC_ID)).willReturn(Optional.of(session));
         given(detailAnalysisReportRepository.findByInterviewSession_InterviewSessionId(session.getInterviewSessionId()))
                 .willReturn(Optional.of(report(applicant, session, legacySkill, null)));
-        given(technicalSkillReportRepository.findByApplicant_PublicId(APPLICANT_PUBLIC_ID))
-                .willReturn(Optional.empty());
 
         // when
         InterviewReportDetailResponseDTO result =
@@ -391,7 +373,6 @@ class InterviewReportServiceTest {
                 .isInstanceOf(BusinessException.class)
                 .extracting("code")
                 .isEqualTo(ErrorCode.DETAIL_ANALYSIS_REPORT_NOT_FOUND);
-        then(technicalSkillReportRepository).shouldHaveNoInteractions();
     }
 
     @Test
@@ -466,8 +447,13 @@ class InterviewReportServiceTest {
 
     private DetailAnalysisReport report(Applicant applicant, InterviewSession session,
                                         Map<String, Object> skill, Map<String, Object> culture) {
+        return report(applicant, session, skill, culture, null);
+    }
+
+    private DetailAnalysisReport report(Applicant applicant, InterviewSession session, Map<String, Object> skill,
+                                        Map<String, Object> culture, List<String> skillTags) {
         return DetailAnalysisReport.builder()
                 .applicant(applicant).interviewSession(session)
-                .skillAnalysis(skill).cultureAnalysis(culture).build();
+                .skillAnalysis(skill).cultureAnalysis(culture).skillTags(skillTags).build();
     }
 }

@@ -1,5 +1,6 @@
 package com.weiver.interview.service;
 
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.weiver.analysis.domain.CultureReport;
@@ -134,6 +135,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
@@ -663,6 +665,78 @@ class PostingInterviewFlowIntegrationTest {
     }
 
     @Test
+    @DisplayName("#281: 같은 공고로 다시 면접해 다른 태그를 받아도 첫 리포트의 태그는 그대로다")
+    void report_KeepsFirstSkillTagsAfterSecondInterview() throws Exception {
+        // given: 같은 공고의 평가 대기 세션 둘
+        Applicant applicant = newApplicant();
+        String posting = newPosting(applicant);
+        UUID first = saveReportRequestedSession(applicant, posting);
+        UUID second = saveReportRequestedSession(applicant, posting);
+        var headers = new HttpHeaders();
+        headers.setBearerAuth(tokens.createAccessToken(applicant.getPublicId(), UserRole.APPLICANT, 0));
+
+        reportHandler.handle(reportResult(applicant, first, 2, "Spring"));
+        assertThat(skillTags(headers, first)).containsExactly("Spring");
+
+        // when
+        reportHandler.handle(reportResult(applicant, second, 5, "Kafka"));
+
+        // then
+        assertThat(skillTags(headers, second)).containsExactly("Kafka");
+        assertThat(skillTags(headers, first)).containsExactly("Spring");
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @DisplayName("#281: 재면접이나 재수신의 태그가 null이거나 비면 그 리포트만 빈 배열이 되고 지원자 단위 태그는 남는다")
+    void report_ReturnsEmptySkillTagsWhenEvaluationHasNone(List<String> noTags) {
+        // given: 태그가 있는 첫 면접
+        Applicant applicant = newApplicant();
+        String posting = newPosting(applicant);
+        UUID first = saveReportRequestedSession(applicant, posting);
+        UUID second = saveReportRequestedSession(applicant, posting);
+        var headers = new HttpHeaders();
+        headers.setBearerAuth(tokens.createAccessToken(applicant.getPublicId(), UserRole.APPLICANT, 0));
+        reportHandler.handle(reportResult(applicant, first, 2, "Spring"));
+
+        // when & then: 태그 없는 재면접
+        reportHandler.handle(reportResult(applicant, second, 5, noTags));
+        assertThat(storedSkillTags(second)).isEqualTo("[]");
+        assertThat(skillTags(headers, second)).isEmpty();
+        assertThat(skillTags(headers, first)).containsExactly("Spring");
+
+        // when & then: 첫 면접의 평가 완료를 태그 없이 다시 받으면 다른 결과 필드처럼 덮어쓴다
+        reportHandler.handle(reportResult(applicant, first, 4, noTags));
+        assertThat(logicScore(first, applicant.getPublicId())).isEqualTo(4);
+        assertThat(storedSkillTags(first)).isEqualTo("[]");
+        assertThat(skillTags(headers, first)).isEmpty();
+        assertThat(technicalSkillReportRepository.findByApplicant_ApplicantId(applicant.getApplicantId()).orElseThrow()
+                .getSkillTags()).containsExactly("Spring");
+    }
+
+    @Test
+    @DisplayName("#281: 면접별 태그가 null인 기존 리포트는 지원자 태그로 채우지 않고 빈 배열로 응답한다")
+    void report_ReturnsEmptySkillTagsForReportSavedBeforeColumn() {
+        // given
+        Applicant applicant = newApplicant();
+        UUID legacy = saveReportRequestedSession(applicant, newPosting(applicant));
+        reportHandler.handle(reportResult(applicant, legacy, 2, "Spring"));
+        jdbcTemplate.update("update detail_analysis_reports set skill_tags = null where interview_session_id = ?", legacy);
+        assertThat(technicalSkillReportRepository.findByApplicant_ApplicantId(applicant.getApplicantId()).orElseThrow()
+                .getSkillTags()).containsExactly("Spring");
+        var headers = new HttpHeaders();
+        headers.setBearerAuth(tokens.createAccessToken(applicant.getPublicId(), UserRole.APPLICANT, 0));
+
+        // when
+        JsonNode tags = get(headers, "/api/interviews/" + legacy + "/report").at("/skill_fit/skill_tags");
+
+        // then
+        assertThat(tags.isArray()).isTrue();
+        assertThat(tags).isEmpty();
+        assertThat(storedSkillTags(legacy)).isNull();
+    }
+
+    @Test
     @DisplayName("#261: 공통 분석이 없는 구직자의 면접 스킬 태그가 리포트 상세에 나온다")
     void report_KeepsSkillTagsForApplicantWithoutCommonAnalysis() throws Exception {
         // given
@@ -1177,9 +1251,13 @@ class PostingInterviewFlowIntegrationTest {
     }
 
     private EventEnvelope<JsonNode> reportResult(Applicant applicant, UUID sessionId, int score, String skillTag) {
+        return reportResult(applicant, sessionId, score, List.of(skillTag));
+    }
+
+    private EventEnvelope<JsonNode> reportResult(Applicant applicant, UUID sessionId, int score, List<String> skillTags) {
         return EventEnvelope.result(EventType.INTERVIEW_REPORT_COMPLETED,
                 objectMapper.valueToTree(new InterviewReportCompletedData(applicant.getApplicantId(), sessionId, "홍길동",
-                        List.of(skillTag), List.of(), evaluation(score), CULTUREFIT, null)),
+                        skillTags, List.of(), evaluation(score), CULTUREFIT, null)),
                 UUID.randomUUID().toString(), UUID.randomUUID().toString());
     }
 
@@ -1329,6 +1407,18 @@ class PostingInterviewFlowIntegrationTest {
         var response = http.exchange(path, HttpMethod.GET, new HttpEntity<>(headers), JsonNode.class);
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         return response.getBody().path("data");
+    }
+
+    private List<String> skillTags(HttpHeaders headers, UUID sessionId) {
+        return objectMapper.convertValue(
+                get(headers, "/api/interviews/" + sessionId + "/report").at("/skill_fit/skill_tags"),
+                new TypeReference<List<String>>() {
+                });
+    }
+
+    private String storedSkillTags(UUID sessionId) {
+        return jdbcTemplate.queryForObject(
+                "select skill_tags::text from detail_analysis_reports where interview_session_id = ?", String.class, sessionId);
     }
 
     private UUID start(StompSession websocket, LinkedBlockingQueue<JsonNode> frames, String postingPublicId)

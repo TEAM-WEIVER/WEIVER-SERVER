@@ -67,7 +67,8 @@ public record InterviewReportDetailResponseDTO(
             @JsonProperty("technical_accuracy")
             TechnicalAccuracy technicalAccuracy,
 
-            @Schema(description = "기술스택 키워드. 지원자 단위의 현재 값이며 세션별 값이 아니다", example = "[\"Java\", \"Spring\"]")
+            @Schema(description = "이 면접에서 나온 기술스택 키워드. 다시 면접해도 바뀌지 않는다. "
+                    + "나온 키워드가 없거나 면접별 저장 이전의 리포트면 빈 배열이다", example = "[\"Java\", \"Spring\"]")
             @JsonProperty("skill_tags")
             List<String> skillTags
     ) {
@@ -189,14 +190,12 @@ public record InterviewReportDetailResponseDTO(
     /**
      * @param culturefitStyle 세션 좌표로 판정한 스타일. 좌표가 없으면 null
      * @param axisScores      10개 가치로 계산한 축별 원점수 평균(0~1, 키는 CultureAxis key). 가치가 없으면 null
-     * @param skillTags       지원자 단위 기술스택 키워드
      */
     public static InterviewReportDetailResponseDTO of(
             InterviewSession session,
             DetailAnalysisReport report,
             CulturefitStyle culturefitStyle,
-            Map<String, Double> axisScores,
-            List<String> skillTags
+            Map<String, Double> axisScores
     ) {
         Map<String, Object> cultureAnalysis = report.getCultureAnalysis();
         Map<String, Object> traits = cultureAnalysis == null ? null : asMap(cultureAnalysis.get("extracted_culturefit"));
@@ -213,7 +212,7 @@ public record InterviewReportDetailResponseDTO(
                         new TechnicalAccuracy(
                                 report.getCriterionScore(SkillCompetency.TECHNICAL_ACCURACY_KEY),
                                 report.getCriterionRationale(SkillCompetency.TECHNICAL_ACCURACY_KEY)),
-                        skillTags == null ? List.of() : skillTags),
+                        report.getSkillTags() == null ? List.of() : report.getSkillTags()),
                 new CultureFit(
                         culturefitStyle == null ? null : culturefitStyle.getDescription(),
                         culturefitStyle == null ? null : culturefitStyle.getSummary(),
