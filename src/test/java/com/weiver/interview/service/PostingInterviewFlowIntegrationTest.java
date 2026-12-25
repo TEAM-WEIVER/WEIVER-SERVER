@@ -184,6 +184,7 @@ import java.net.HttpCookie;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.YearMonth;
 import java.util.HashMap;
@@ -1316,6 +1317,106 @@ class PostingInterviewFlowIntegrationTest {
         assertDlqEmpty();
         assertThat(sessionStatus(sessionId)).isEqualTo(InterviewSessionStatus.REPORT_COMPLETED);
         assertThat(logicScore(sessionId, applicant.getPublicId())).isEqualTo(4);
+    }
+
+    @Test
+    @DisplayName("#280: 실패한 면접을 HTTP로 다시 제출한 뒤 이전 시도의 리포트가 늦게 오면 완료하고, 뒤이은 저장 회신은 무시한다")
+    void resubmission_AcceptsLateReportFromPreviousAttempt() throws Exception {
+        // given
+        Applicant applicant = newApplicant();
+        UUID sessionId = saveFailedSession(applicant, newPosting(applicant), LocalDateTime.now().minusHours(1));
+
+        // when: 재제출하면 스크립트 저장부터 다시 요청한다
+        ResponseEntity<JsonNode> response = submit(applicant, sessionId);
+
+        // then
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody().at("/data/status").asText()).isEqualTo("TRANSCRIPT_SAVE_REQUESTED");
+        nextRequest(EventType.INTERVIEW_TRANSCRIPT_SAVE_REQUESTED, sessionId);
+
+        // when: 이전 시도의 리포트가 온다
+        sendReport(applicant, sessionId, 4);
+
+        // then
+        awaitReportCompletedOrDeadLettered(sessionId);
+        assertDlqEmpty();
+        assertThat(logicScore(sessionId, applicant.getPublicId())).isEqualTo(4);
+
+        // when: 저장 회신이 뒤따른다. 다음 리포트가 반영되면 먼저 보낸 저장 회신의 처리도 끝난 것이다.
+        sendResult(EventType.INTERVIEW_TRANSCRIPT_SAVED,
+                new InterviewTranscriptSavedData(applicant.getApplicantId(), sessionId, true), UUID.randomUUID().toString());
+        sendReport(applicant, sessionId, 5);
+        await().atMost(Duration.ofSeconds(10)).until(() ->
+                logicScore(sessionId, applicant.getPublicId()) == 5 || dlqMessageCount() > 0);
+
+        // then
+        assertDlqEmpty();
+        assertThat(sessionStatus(sessionId)).isEqualTo(InterviewSessionStatus.REPORT_COMPLETED);
+        assertThat(count("detail_analysis_reports", applicant)).isEqualTo(1);
+        assertAiQueueEmpty();
+    }
+
+    @Test
+    @DisplayName("#280: 질문 단계에서 실패한 면접의 제출은 HTTP 409로 거절하고 아무것도 요청하지 않는다")
+    void resubmission_RejectsSessionFailedBeforeSubmission() {
+        // given
+        Applicant applicant = newApplicant();
+        UUID sessionId = saveSession(applicant, newPosting(applicant), InterviewSessionStatus.FAILED);
+
+        // when
+        ResponseEntity<JsonNode> response = submit(applicant, sessionId);
+
+        // then
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(response.getBody().path("errorCode").asText()).isEqualTo("INTERVIEW_ANALYSIS_ALREADY_REQUESTED");
+        assertThat(response.getBody().path("message").asText())
+                .isEqualTo("질문을 받지 못해 끝난 면접입니다. 새 면접을 시작해 주세요.");
+        assertThat(sessionStatus(sessionId)).isEqualTo(InterviewSessionStatus.FAILED);
+        assertAiQueueEmpty();
+    }
+
+    @Test
+    @DisplayName("#280: 실패한 면접의 공고는 삭제할 수 있고, 늦은 질문과 저장 회신은 무시하며 늦은 리포트는 저장한다")
+    void deletePosting_AllowsFailedInterview() {
+        // given
+        Applicant applicant = newApplicant();
+        String posting = newPosting(applicant);
+        UUID sessionId = saveFailedSession(applicant, posting, LocalDateTime.now().minusHours(1));
+
+        // when
+        postings.delete(applicant.getPublicId(), posting);
+        sendResult(EventType.INTERVIEW_QUESTION_GENERATED, new InterviewQuestionGeneratedData(
+                applicant.getApplicantId(), sessionId, "S_02_00", 2, "늦은 질문"), UUID.randomUUID().toString());
+        sendResult(EventType.INTERVIEW_TRANSCRIPT_SAVED,
+                new InterviewTranscriptSavedData(applicant.getApplicantId(), sessionId, false), UUID.randomUUID().toString());
+        sendReport(applicant, sessionId, 4);
+
+        // then
+        awaitReportCompletedOrDeadLettered(sessionId);
+        assertDlqEmpty();
+        InterviewSession session = sessionRepository.findByInterviewSessionId(sessionId).orElseThrow();
+        assertThat(session.getSessionStatus()).isEqualTo(InterviewSessionStatus.REPORT_COMPLETED);
+        assertThat(session.getTranscript()).hasSize(1);
+        assertThat(logicScore(sessionId, applicant.getPublicId())).isEqualTo(4);
+        assertAiQueueEmpty();
+    }
+
+    private ResponseEntity<JsonNode> submit(Applicant applicant, UUID sessionId) {
+        return http.exchange("/api/interviews/" + sessionId + "/analysis", HttpMethod.POST,
+                new HttpEntity<>(csrfHeaders(applicant)), JsonNode.class);
+    }
+
+    private void sendReport(Applicant applicant, UUID sessionId, int score) {
+        rabbit.convertAndSend(rabbitProperties.domainExchange(),
+                EventRoutingKeys.from(EventType.INTERVIEW_REPORT_COMPLETED), reportResult(applicant, sessionId, score, "Spring"));
+    }
+
+    /** 리포트까지 요청했지만 실패로 끝난 세션. */
+    private UUID saveFailedSession(Applicant applicant, String posting, LocalDateTime requestedAt) {
+        return sessionRepository.save(InterviewSession.builder().applicant(applicant).jobPosting(posting(posting))
+                .quarter("2026Q2").sessionStatus(InterviewSessionStatus.FAILED)
+                .transcript(List.of(new InterviewTurnDTO("S_01_00", 1, "첫 질문", "첫 답변")))
+                .transcriptSaveRequestedAt(requestedAt).reportRequestedAt(requestedAt).build()).getInterviewSessionId();
     }
 
     /** 현재 트랜잭션에서 세션 행을 바꿔, 커밋 전까지 다른 변경이 진행 중인 상태를 만든다. */
