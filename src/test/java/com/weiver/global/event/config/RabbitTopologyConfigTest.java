@@ -1,11 +1,13 @@
 package com.weiver.global.event.config;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.rabbitmq.client.Channel;
 import com.rabbitmq.client.Connection;
 import com.rabbitmq.client.ConnectionFactory;
 import com.rabbitmq.client.GetResponse;
 import com.weiver.global.event.consumer.DomainEventDispatcher;
+import com.weiver.global.event.consumer.DomainEventHandler;
 import com.weiver.global.event.consumer.DomainEventListener;
 import com.weiver.global.event.dto.EventEnvelope;
 import com.weiver.global.event.dto.EventType;
@@ -36,6 +38,12 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 @Testcontainers
 class RabbitTopologyConfigTest {
@@ -139,6 +147,45 @@ class RabbitTopologyConfigTest {
         };
         byte[] body = mapper.writeValueAsBytes(EventEnvelope.result(type, data,
                 UUID.randomUUID().toString(), UUID.randomUUID().toString()));
+
+        deliverToListener(listener, routingKey, body);
+
+        assertOnlySpringDlqHas(routingKey, body);
+    }
+
+    @DisplayName("미지원 이벤트 종류와 버전은 Spring DLQ로 보내고, 그 값만 정상이면 처리한다")
+    @ParameterizedTest(name = "{0}={1}")
+    @CsvSource({
+            "event_type, UNKNOWN_EVENT, INTERVIEW_QUESTION_GENERATED",
+            "version, 2.0, 1.0"
+    })
+    void unsupportedEnvelopeValueDeadLetters(String field, String unsupported, String supported) throws Exception {
+        // given
+        var mapper = new ObjectMapper().findAndRegisterModules();
+        DomainEventHandler handler = mock(DomainEventHandler.class);
+        when(handler.support()).thenReturn(EventType.INTERVIEW_QUESTION_GENERATED);
+        var listener = new DomainEventListener(mapper, new EventEnvelopeValidator(),
+                new DomainEventDispatcher(List.of(handler)));
+        String routingKey = EventRoutingKeys.from(EventType.INTERVIEW_QUESTION_GENERATED);
+        ObjectNode envelope = mapper.valueToTree(EventEnvelope.result(EventType.INTERVIEW_QUESTION_GENERATED,
+                mapper.createObjectNode(), UUID.randomUUID().toString(), UUID.randomUUID().toString()));
+        byte[] supportedBody = mapper.writeValueAsBytes(envelope.put(field, supported));
+        byte[] unsupportedBody = mapper.writeValueAsBytes(envelope.put(field, unsupported));
+
+        // 대조: 정상값이면 핸들러까지 간다.
+        deliverToListener(listener, routingKey, supportedBody);
+        verify(handler).handle(any());
+        clearInvocations(handler);
+
+        // when
+        deliverToListener(listener, routingKey, unsupportedBody);
+
+        // then: 대조 메시지가 DLQ로 갔다면 첫 본문과 개수가 어긋난다.
+        verify(handler, never()).handle(any());
+        assertOnlySpringDlqHas(routingKey, unsupportedBody);
+    }
+
+    private void deliverToListener(DomainEventListener listener, String routingKey, byte[] body) throws Exception {
         channel.basicPublish(properties.domainExchange(), routingKey, null, body);
         await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
                 assertThat(channel.messageCount(properties.springQueue())).isEqualTo(1));
@@ -147,12 +194,15 @@ class RabbitTopologyConfigTest {
         var headers = new MessageProperties();
         headers.setDeliveryTag(received.getEnvelope().getDeliveryTag());
         listener.onMessage(new Message(received.getBody(), headers), channel);
+    }
 
+    private void assertOnlySpringDlqHas(String routingKey, byte[] body) throws Exception {
         await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
                 assertThat(channel.messageCount(properties.springDlq())).isEqualTo(1));
         GetResponse deadLetter = channel.basicGet(properties.springDlq(), true);
         assertThat(deadLetter.getBody()).isEqualTo(body);
         assertThat(deadLetter.getEnvelope().getRoutingKey()).isEqualTo(routingKey);
+        assertThat(channel.messageCount(properties.springDlq())).isZero();
         assertThat(channel.messageCount(properties.aiDlq())).isZero();
     }
 }
