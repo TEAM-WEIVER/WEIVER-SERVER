@@ -140,6 +140,20 @@ public class S3Service {
         }
     }
 
+    /** {@link #deleteFileQuietly(String)}과 같지만, URL 없이 버킷과 객체 키로 지운다. */
+    public void deleteFileQuietly(S3ObjectLocation location) {
+        try {
+            s3Template.deleteObject(location.bucket(), location.key());
+        } catch (RuntimeException e) {
+            log.error("S3 파일 정리 실패, 수동 정리 필요: {}", location, e);
+        }
+    }
+
+    /** 객체 키만 저장된 private 버킷 파일의 위치. */
+    public S3ObjectLocation privateObjectLocation(String objectKey) {
+        return new S3ObjectLocation(privateBucket, objectKey);
+    }
+
     /**
      * 저장된 S3 객체 URL을 버킷과 디코딩된 객체 키로 분해한다.
      * 버킷 판별과 키 추출은 {@link #getPresignedUrl(String)}·{@link #deleteFile(String)}과 같은 방식이다.

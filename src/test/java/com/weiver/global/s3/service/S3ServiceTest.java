@@ -234,4 +234,16 @@ class S3ServiceTest {
                 .extracting("code")
                 .isEqualTo(ErrorCode.FAIL_DELETE_FILE);
     }
+
+    @Test
+    @DisplayName("위치로 정리용 삭제를 하면 그 버킷과 키를 그대로 지우고, 실패해도 예외를 던지지 않는다")
+    void deleteFileQuietly_withLocation() {
+        // given
+        S3ObjectLocation location = s3Service.privateObjectLocation("portfolios/a+b 최종.pdf");
+        willThrow(new RuntimeException("S3 unavailable")).given(s3Template).deleteObject(anyString(), anyString());
+
+        // when & then
+        assertThatCode(() -> s3Service.deleteFileQuietly(location)).doesNotThrowAnyException();
+        then(s3Template).should().deleteObject(PRIVATE_BUCKET, "portfolios/a+b 최종.pdf");
+    }
 }

@@ -17,6 +17,7 @@ import com.weiver.auth.repository.ApplicantSignupTokenRepository;
 import com.weiver.auth.repository.LoginAttemptRepository;
 import com.weiver.auth.service.dto.ApplicantLoginResult;
 import com.weiver.global.common.UserRole;
+import com.weiver.applicant.service.ApplicantDataDeletionService;
 import com.weiver.applicant.service.ApplicantProvider;
 import com.weiver.global.exception.BusinessException;
 import com.weiver.global.exception.ErrorCode;
@@ -75,6 +76,7 @@ public class ApplicantAuthService {
     private final JwtTokenProvider jwtTokenProvider;
     private final RefreshTokenRepository refreshTokenRepository;
     private final ApplicantProvider applicantProvider;
+    private final ApplicantDataDeletionService applicantDataDeletionService;
     private final EmailVerificationService emailVerificationService;
     private final ApplicantEmailSendLimitRepository emailSendLimitRepository;
     private final LoginAttemptRepository loginAttemptRepository;
@@ -471,7 +473,8 @@ public class ApplicantAuthService {
             throw new BusinessException(ErrorCode.KAKAO_WITHDRAWAL_UNAVAILABLE);
         }
 
-        applicant.withdraw();
+        // 이 트랜잭션에서 모든 행을 지운다. S3 파일은 커밋된 뒤에 지운다(#216).
+        applicantDataDeletionService.deleteAll(applicant);
 
         // 탈퇴 직후 남은 액세스 토큰도 막는다(#249). 토큰 버전을 올리면 JwtAuthenticationFilter가 기존
         // 액세스 토큰을 다음 HTTP 요청부터 INVALID_TOKEN(401)으로 거부한다. 리프레시 토큰도 함께 지운다.
