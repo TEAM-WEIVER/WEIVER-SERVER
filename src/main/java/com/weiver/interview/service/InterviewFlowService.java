@@ -207,7 +207,7 @@ public class InterviewFlowService {
         long receivedAtNanos = System.nanoTime();
         validateQuestionGenerated(data);
 
-        InterviewSession session = getSession(data.interviewSessionId());
+        InterviewSession session = getSessionForUpdate(data.interviewSessionId());
         validateEventApplicant(session, data.applicantId());
         boolean wasWaitingForQuestion = session.getSessionStatus() == InterviewSessionStatus.WAITING_FOR_QUESTION;
 
@@ -283,7 +283,7 @@ public class InterviewFlowService {
     public void handleTranscriptSaved(InterviewTranscriptSavedData data) {
         validateTranscriptSaved(data);
 
-        InterviewSession session = getSession(data.interviewSessionId());
+        InterviewSession session = getSessionForUpdate(data.interviewSessionId());
         validateEventApplicant(session, data.applicantId());
 
         if (isTranscriptAlreadyProcessed(session.getSessionStatus())) {
@@ -324,7 +324,7 @@ public class InterviewFlowService {
 
         // 세션과 리포트를 읽기 전에 잠가야 앞선 회신이 커밋한 상태로 판정한다. 지원자가 없어도 세션 오류를 먼저 알린다.
         Optional<Applicant> lockedApplicant = applicantRepository.findWithLockByApplicantId(data.applicantId());
-        InterviewSession session = getSession(data.interviewSessionId());
+        InterviewSession session = getSessionForUpdate(data.interviewSessionId());
         validateEventApplicant(session, data.applicantId());
 
         if (session.getSessionStatus() != InterviewSessionStatus.REPORT_REQUESTED
@@ -593,6 +593,12 @@ public class InterviewFlowService {
 
     private InterviewSession getSession(UUID interviewSessionId) {
         return interviewSessionRepository.findByInterviewSessionId(interviewSessionId)
+                .orElseThrow(() -> new BusinessException(ErrorCode.INTERVIEW_SESSION_NOT_FOUND));
+    }
+
+    /** AI 회신 처리용. 같은 세션의 다른 변경이 끝나기를 기다렸다가 그 결과를 읽어, 정상 회신이 버전 충돌로 DLQ에 가지 않게 한다. */
+    private InterviewSession getSessionForUpdate(UUID interviewSessionId) {
+        return interviewSessionRepository.findWithLockByInterviewSessionId(interviewSessionId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.INTERVIEW_SESSION_NOT_FOUND));
     }
 

@@ -4,8 +4,10 @@ import com.weiver.applicant.domain.Applicant;
 import com.weiver.interview.domain.InterviewSession;
 import com.weiver.interview.type.InterviewSessionStatus;
 import com.weiver.jobposting.domain.ApplicantJobPosting;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -20,6 +22,13 @@ import java.util.UUID;
 public interface InterviewSessionRepository extends JpaRepository<InterviewSession, Long> {
     List<InterviewSession> findAllByApplicantOrderByCreateTimeDesc(Applicant applicant);
     Optional<InterviewSession> findByInterviewSessionId(UUID interviewSessionId);
+
+    /**
+     * AI 회신 처리용: 세션 행을 비관적 쓰기 잠금으로 조회한다. 지원자 행도 잠글 때는 지원자를 먼저 잠근다(순서 고정).
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT s FROM InterviewSession s WHERE s.interviewSessionId = :interviewSessionId")
+    Optional<InterviewSession> findWithLockByInterviewSessionId(@Param("interviewSessionId") UUID interviewSessionId);
 
     /** 공고별 세션 목록: 최근 시작순, 시작 시각이 같으면 나중에 만든 행이 먼저다. */
     List<InterviewSession> findAllByJobPostingOrderByCreateTimeDescInterviewIdDesc(ApplicantJobPosting jobPosting);
