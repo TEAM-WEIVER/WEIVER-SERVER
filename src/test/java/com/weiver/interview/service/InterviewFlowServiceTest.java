@@ -537,7 +537,7 @@ class InterviewFlowServiceTest {
     }
 
     @Test
-    @DisplayName("다음 질문 대기 중 재제출도 공고가 없는 과거 세션이면 거절한다")
+    @DisplayName("다음 질문 대기 중 재제출은 공고가 없는 과거 세션도 INTERVIEW_QUESTION_NOT_READY로 거절한다")
     void submitAnswer_RejectsResubmissionWithoutPosting() {
         // given
         UUID sessionId = UUID.randomUUID();
@@ -549,13 +549,13 @@ class InterviewFlowServiceTest {
         assertThatThrownBy(() -> interviewFlowService.submitAnswer(sessionId, APPLICANT_PUBLIC_ID,
                 new InterviewAnswerSubmitRequest("S_01_00", 1, "수정 답변")))
                 .isInstanceOf(BusinessException.class)
-                .hasMessage("지원 공고가 연결되지 않은 면접은 이어서 진행할 수 없습니다. 공고를 선택해 새 면접을 시작해 주세요.")
-                .extracting("code").isEqualTo(ErrorCode.APPLICANT_ANALYSIS_NOT_COMPLETED);
-        verifyNoInteractions(domainEventPublisher);
+                .extracting("code").isEqualTo(ErrorCode.INTERVIEW_QUESTION_NOT_READY);
+        assertThat(session.getTranscript().get(0).answer()).isEqualTo("첫 답변");
+        verifyNoInteractions(domainEventPublisher, interviewReadinessService);
     }
 
     @Test
-    @DisplayName("다음 질문 대기 중 재제출도 공고에 인정된 서류 분석 성공이 없으면 거절한다")
+    @DisplayName("다음 질문 대기 중 재제출은 공고 분석이 없어도 INTERVIEW_QUESTION_NOT_READY로 거절한다")
     void submitAnswer_RejectsResubmissionWhenPostingHasNoAcceptedAnalysis() {
         // given
         Applicant applicant = applicant();
@@ -564,38 +564,67 @@ class InterviewFlowServiceTest {
         InterviewSession session = session(sessionId, applicant, posting, InterviewSessionStatus.WAITING_FOR_QUESTION,
                 List.of(new InterviewTurnDTO("S_01_00", 1, "첫 질문", "첫 답변")));
         given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
-        given(interviewReadinessService.evaluate(posting))
-                .willReturn(blocked(PostingAnalysisGuidanceType.DOCUMENT_ANALYSIS_FAILED));
 
         // when & then
         assertThatThrownBy(() -> interviewFlowService.submitAnswer(sessionId, APPLICANT_PUBLIC_ID,
                 new InterviewAnswerSubmitRequest("S_01_00", 1, "수정 답변")))
                 .isInstanceOf(BusinessException.class)
-                .hasMessage(REJECTION_MESSAGES.get(PostingAnalysisGuidanceType.DOCUMENT_ANALYSIS_FAILED))
-                .extracting("code").isEqualTo(ErrorCode.APPLICANT_ANALYSIS_NOT_COMPLETED);
+                .extracting("code").isEqualTo(ErrorCode.INTERVIEW_QUESTION_NOT_READY);
+        assertThat(session.getTranscript().get(0).answer()).isEqualTo("첫 답변");
+        verifyNoInteractions(domainEventPublisher, interviewReadinessService);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"첫 답변", "수정 답변"})
+    @DisplayName("다음 질문 대기 중 재제출은 같은 답변이든 고친 답변이든 거절하고 답변과 질문 요청 시각을 바꾸지 않는다")
+    void submitAnswer_RejectsWhileWaitingForQuestion(String resubmitted) {
+        // given
+        Applicant applicant = applicant();
+        UUID sessionId = UUID.randomUUID();
+        LocalDateTime requestedAt = LocalDateTime.now().minusSeconds(30);
+        InterviewTurnDTO answered = new InterviewTurnDTO("S_01_00", 1, "첫 질문", "첫 답변");
+        InterviewSession session = InterviewSession.builder()
+                .interviewSessionId(sessionId)
+                .applicant(applicant)
+                .jobPosting(posting(applicant))
+                .quarter("2026Q4")
+                .sessionStatus(InterviewSessionStatus.WAITING_FOR_QUESTION)
+                .transcript(List.of(answered))
+                .questionRequestedAt(requestedAt)
+                .build();
+        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+
+        // when & then
+        assertThatThrownBy(() -> interviewFlowService.submitAnswer(sessionId, APPLICANT_PUBLIC_ID,
+                new InterviewAnswerSubmitRequest("S_01_00", 1, resubmitted)))
+                .isInstanceOf(BusinessException.class)
+                .extracting("code").isEqualTo(ErrorCode.INTERVIEW_QUESTION_NOT_READY);
+        assertThat(session.getTranscript()).containsExactly(answered);
+        assertThat(session.getSessionStatus()).isEqualTo(InterviewSessionStatus.WAITING_FOR_QUESTION);
+        assertThat(session.getQuestionRequestedAt()).isEqualTo(requestedAt);
         verifyNoInteractions(domainEventPublisher);
     }
 
     @Test
-    @DisplayName("답변 제출 재시도 중 이미 다음 질문 대기 상태면 다음 질문 요청 이벤트를 재발행하지 않는다")
-    void submitAnswer_DoesNotRepublishQuestionRequestWhenAlreadyWaiting() {
+    @DisplayName("다음 질문이 온 뒤에도 이미 답변한 이전 질문의 답변은 바꿀 수 없다")
+    void submitAnswer_RejectsAlreadyAnsweredTurn() {
+        // given
         Applicant applicant = applicant();
-        ApplicantJobPosting posting = posting(applicant);
         UUID sessionId = UUID.randomUUID();
-        InterviewSession session = session(sessionId, applicant, posting, InterviewSessionStatus.WAITING_FOR_QUESTION,
-                List.of(new InterviewTurnDTO("S_01_00", 1, "첫 질문", "첫 답변")));
-
+        InterviewTurnDTO answered = new InterviewTurnDTO("S_01_00", 1, "첫 질문", "첫 답변");
+        InterviewTurnDTO current = InterviewTurnDTO.questionOnly("S_02_00", 2, "둘째 질문");
+        InterviewSession session = session(sessionId, applicant, posting(applicant),
+                InterviewSessionStatus.QUESTION_READY, List.of(answered, current));
         given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
-        given(interviewReadinessService.evaluate(posting)).willReturn(ready("DEVELOPER", "BACKEND"));
 
-        interviewFlowService.submitAnswer(
-                sessionId,
-                APPLICANT_PUBLIC_ID,
-                new InterviewAnswerSubmitRequest("S_01_00", 1, "수정 답변")
-        );
-
-        assertThat(session.getTranscript().get(0).answer()).isEqualTo("수정 답변");
-        assertThat(session.getSessionStatus()).isEqualTo(InterviewSessionStatus.WAITING_FOR_QUESTION);
+        // when & then
+        assertThatThrownBy(() -> interviewFlowService.submitAnswer(sessionId, APPLICANT_PUBLIC_ID,
+                new InterviewAnswerSubmitRequest("S_01_00", 1, "수정 답변")))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("이미 답변한 질문입니다.")
+                .extracting("code").isEqualTo(ErrorCode.BAD_REQUEST);
+        assertThat(session.getTranscript()).containsExactly(answered, current);
+        assertThat(session.getSessionStatus()).isEqualTo(InterviewSessionStatus.QUESTION_READY);
         verifyNoInteractions(domainEventPublisher);
     }
 
@@ -1606,35 +1635,6 @@ class InterviewFlowServiceTest {
         // then
         assertThat(session.getSessionStatus()).isEqualTo(InterviewSessionStatus.REPORT_REQUESTED);
         assertThat(meterRegistry.find("weiver.ai.roundtrip").timers()).isEmpty();
-    }
-
-    @Test
-    @DisplayName("이미 다음 질문 대기 중에 답변 제출을 재시도하면 질문 요청 시각을 바꾸지 않는다")
-    void submitAnswer_KeepsQuestionRequestedAt_WhenAlreadyWaiting() {
-        // given
-        Applicant applicant = applicant();
-        UUID sessionId = UUID.randomUUID();
-        LocalDateTime requestedAt = LocalDateTime.now().minusSeconds(30);
-        ApplicantJobPosting posting = posting(applicant);
-        InterviewSession session = InterviewSession.builder()
-                .interviewSessionId(sessionId)
-                .applicant(applicant)
-                .jobPosting(posting)
-                .quarter("2026Q4")
-                .sessionStatus(InterviewSessionStatus.WAITING_FOR_QUESTION)
-                .transcript(List.of(new InterviewTurnDTO("S_01_00", 1, "첫 질문", "첫 답변")))
-                .questionRequestedAt(requestedAt)
-                .build();
-        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
-        given(interviewReadinessService.evaluate(posting)).willReturn(ready("DEVELOPER", "BACKEND"));
-
-        // when
-        interviewFlowService.submitAnswer(
-                sessionId, APPLICANT_PUBLIC_ID, new InterviewAnswerSubmitRequest("S_01_00", 1, "첫 답변"));
-
-        // then
-        assertThat(session.getQuestionRequestedAt()).isEqualTo(requestedAt);
-        verifyNoInteractions(domainEventPublisher);
     }
 
     private long roundtripCount(String flow, String outcome) {
