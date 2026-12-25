@@ -1,9 +1,7 @@
 package com.weiver.interview.service;
 
 import com.weiver.analysis.domain.DetailAnalysisReport;
-import com.weiver.analysis.domain.TechnicalSkillReport;
 import com.weiver.analysis.repository.DetailAnalysisReportRepository;
-import com.weiver.analysis.repository.TechnicalSkillReportRepository;
 import com.weiver.analysis.service.CulturefitAxisService;
 import com.weiver.analysis.type.CulturefitStyle;
 import com.weiver.global.exception.BusinessException;
@@ -34,7 +32,6 @@ public class InterviewReportService {
 
     private final InterviewSessionRepository interviewSessionRepository;
     private final DetailAnalysisReportRepository detailAnalysisReportRepository;
-    private final TechnicalSkillReportRepository technicalSkillReportRepository;
     private final CulturefitAxisService culturefitAxisService;
 
     /**
@@ -68,10 +65,6 @@ public class InterviewReportService {
         DetailAnalysisReport report = detailAnalysisReportRepository
                 .findByInterviewSession_InterviewSessionId(interviewSessionId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.DETAIL_ANALYSIS_REPORT_NOT_FOUND));
-        // 기술스택 키워드는 세션별 저장이 없어 지원자 단위의 현재 값을 쓴다.
-        List<String> skillTags = technicalSkillReportRepository.findByApplicant_PublicId(applicantPublicId)
-                .map(TechnicalSkillReport::getSkillTags)
-                .orElse(null);
 
         // 4축 점수는 저장된 culture_axis_scores 대신 10개 가치에서 다시 계산한다. 축 매핑이 바뀌기 전에
         // 저장된 리포트도 현재 매핑(CultureAxis)으로 축 점수와 하위 가치가 맞게 나가도록 하기 위해서다.
@@ -80,7 +73,7 @@ public class InterviewReportService {
                 : culturefitAxisService.calculateAxisScoresFromStored(cultureAnalysis.get("extracted_culturefit"));
 
         return InterviewReportDetailResponseDTO.of(
-                session, report, resolveCulturefitStyle(cultureAnalysis), axisScores, skillTags);
+                session, report, resolveCulturefitStyle(cultureAnalysis), axisScores);
     }
 
     /** 본인 세션의 면접 스크립트. 없거나 타인 세션이면 404 INTERVIEW_SESSION_NOT_FOUND다. */

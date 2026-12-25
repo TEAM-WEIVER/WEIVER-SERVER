@@ -1024,6 +1024,7 @@ class InterviewFlowServiceTest {
                 .containsEntry("evaluation_version", "2026-11-12.1-evidence-boundaries-luna")
                 .containsEntry("overall_score", null)
                 .containsKey("criteria_summary");
+        assertThat(saved.getSkillTags()).containsExactly("Spring", "Java");
 
         assertThat(saved.getCultureAnalysis()).containsEntry("extracted_culturefit", EXTRACTED_CULTUREFIT);
         assertThat(asMap(saved.getCultureAnalysis().get("culture_axis")))
@@ -1056,6 +1057,7 @@ class InterviewFlowServiceTest {
                 .interviewSession(session)
                 .skillAnalysis(Map.of())
                 .cultureAnalysis(Map.of())
+                .skillTags(List.of("Python"))
                 .build();
         TechnicalSkillReport technicalSkillReport = TechnicalSkillReport.builder()
                 .applicant(applicant)
@@ -1086,6 +1088,7 @@ class InterviewFlowServiceTest {
         verify(detailAnalysisReportRepository, never()).save(any());
         assertThat(existing.getSkillAnalysis()).containsEntry("evaluation_version", "updated-version");
         assertThat(existing.getCultureAnalysis()).containsKeys("extracted_culturefit", "culture_axis", "culture_axis_scores");
+        assertThat(existing.getSkillTags()).containsExactly("Spring", "Java");
 
         // skill_tags · user_provided_tags는 기술 리포트에 반영한다(job/role은 유지).
         assertThat(technicalSkillReport.getSkillTags()).containsExactly("Spring", "Java");
@@ -1151,6 +1154,24 @@ class InterviewFlowServiceTest {
 
         // then
         verify(technicalSkillReportRepository, never()).save(any());
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @MethodSource("emptyTags")
+    @DisplayName("#281: 평가 결과의 태그가 null이거나 비어 있으면 새 리포트에 빈 목록으로 저장한다")
+    void handleReportCompleted_SavesEmptySkillTagsOnNewReport(List<String> tags) {
+        // given
+        UUID sessionId = givenReportRequestedWithoutTechnicalReport(applicant());
+
+        // when
+        interviewFlowService.handleReportCompleted(new InterviewReportCompletedData(1L, sessionId, "홍길동",
+                tags, List.of("Java"), validEvaluation(), EXTRACTED_CULTUREFIT, null));
+
+        // then: user_provided_tags로 대신 채우지 않는다
+        ArgumentCaptor<DetailAnalysisReport> captor = ArgumentCaptor.forClass(DetailAnalysisReport.class);
+        verify(detailAnalysisReportRepository).save(captor.capture());
+        assertThat(captor.getValue().getSkillTags()).isNotNull().isEmpty();
     }
 
     private static Stream<List<String>> emptyTags() {
