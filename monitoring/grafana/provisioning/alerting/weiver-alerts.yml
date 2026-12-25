@@ -101,7 +101,8 @@ groups:
         annotations:
           summary: '{{ index .Labels "flow" }} 최장 대기 {{ humanizeDuration .Values.A.Value }} (기준 2분)'
 
-      # interview_transcript_save는 saved=false 세션이 TRANSCRIPT_SAVE_REQUESTED에 남아 해소될 때까지 계속 울린다.
+      # saved=false 회신은 DLQ로 가지 않는다. 자동 재요청이 꺼져 있으면 그 세션은 TRANSCRIPT_SAVE_REQUESTED에 남고
+      # 이 규칙의 interview_transcript_save만 해소될 때까지 울린다. 재요청해도 대기 시간은 최초 요청부터 잰다.
       # 이 flow를 빼려면 아래 flow 조건을 flow!~"interview_question|interview_transcript_save" 로 바꾼다.
       - uid: weiver-ai-wait-async
         title: AI 최장 대기 초과 (비동기 flow)
@@ -129,6 +130,36 @@ groups:
           severity: warning
         annotations:
           summary: '{{ index .Labels "flow" }} 최장 대기 {{ humanizeDuration .Values.A.Value }} (기준 15분)'
+
+      # 재요청 횟수를 다 써서 면접이 FAILED로 끝났다. FAILED는 대기 지표에서 빠져 위 두 규칙이 해소되므로 따로 알린다.
+      # 자동 재요청(weiver.interview.recovery)이 꺼져 있으면 카운터가 없어 NoData이고, 정상으로 본다.
+      - uid: weiver-interview-recovery-failed
+        title: 면접 자동 복구 실패
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: weiver-prometheus
+            model:
+              refId: A
+              instant: true
+              expr: sum by (flow) (increase(weiver_interview_recovery_total{application="weiver-backend",result="failed"}[10m]))
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ index .Labels "flow" }} 회신이 없어 실패로 끝난 면접이 최근 10분에 약 {{ printf "%.0f" .Values.A.Value }}건'
+          description: 같은 시각의 "면접을 실패로 끝냅니다" ERROR 로그에서 세션 ID를 찾고, AI 서버와 RabbitMQ 상태를 확인한다.
 
       # 4) 수집 대상이 응답하지 않는다(Spring 서버 다운, RabbitMQ 다운). 지표가 사라져 다른 규칙이 정상으로 보이는 공백을 막는다.
       #    up 시계열 자체가 없으면 Prometheus 수집 설정이 빠진 것이므로 NoData도 알림으로 본다.

@@ -17,6 +17,7 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.data.domain.Limit;
 import org.springframework.data.jpa.repository.config.EnableJpaAuditing;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -196,6 +197,63 @@ class InterviewSessionRepositoryTest {
                 .isZero();
         assertThat(interviewSessionRepository.findOldestReportRequestedAt(InterviewSessionStatus.REPORT_REQUESTED))
                 .isEmpty();
+    }
+
+    @Test
+    @DisplayName("재요청 후보: 상태와 요청 횟수가 맞고 마지막 요청이 기준 시각 이전인 세션만 찾으며, 탈퇴한 지원자는 뺀다")
+    void findStalledSessionIds_FiltersByStatusAttemptAndCutoff() {
+        // given
+        Applicant applicant = applicantRepository.save(Applicant.builder().email("stalled@weiver.com").build());
+        Applicant withdrawn = applicantRepository.save(
+                Applicant.builder().email("withdrawn@weiver.com").deleted(true).build());
+        InterviewSessionStatus waiting = InterviewSessionStatus.WAITING_FOR_QUESTION;
+        InterviewSession legacy = interviewSessionRepository.save(requested(applicant, waiting, null, null));
+        InterviewSession firstDue = interviewSessionRepository.save(requested(applicant, waiting, 1, BASE));
+        InterviewSession secondDue = interviewSessionRepository.save(requested(applicant, waiting, 2, BASE));
+        InterviewSession beyondLimit = interviewSessionRepository.save(requested(applicant, waiting, 5, BASE));
+        interviewSessionRepository.saveAll(List.of(
+                requested(applicant, waiting, 1, BASE.plusSeconds(1)),
+                requested(applicant, InterviewSessionStatus.REPORT_REQUESTED, 1, BASE),
+                requested(applicant, InterviewSessionStatus.FAILED, 1, BASE),
+                requested(withdrawn, waiting, 1, BASE)));
+
+        // when & then
+        assertThat(interviewSessionRepository.findStalledSessionIds(waiting, 1, 3, BASE, Limit.of(50)))
+                .containsExactly(legacy.getInterviewSessionId(), firstDue.getInterviewSessionId());
+        assertThat(interviewSessionRepository.findStalledSessionIds(waiting, 2, 3, BASE, Limit.of(50)))
+                .containsExactly(secondDue.getInterviewSessionId());
+        assertThat(interviewSessionRepository.findStalledSessionIds(waiting, 3, 3, BASE, Limit.of(50)))
+                .containsExactly(beyondLimit.getInterviewSessionId());
+        assertThat(interviewSessionRepository.findStalledSessionIds(waiting, 1, 3, BASE, Limit.of(1)))
+                .containsExactly(legacy.getInterviewSessionId());
+    }
+
+    @Test
+    @DisplayName("면접 대기 집계: 다시 요청해도 최초 요청 시각을 돌려준다")
+    void interviewPendingAggregation_KeepsFirstRequestAfterRerequest() {
+        // given
+        Applicant applicant = applicantRepository.save(Applicant.builder().email("rerequested@weiver.com").build());
+        InterviewSession session = interviewSessionRepository.save(
+                session(applicant, InterviewSessionStatus.WAITING_FOR_QUESTION, BASE, null, null));
+
+        // when
+        session.markRerequested(BASE.plusHours(1));
+        entityManager.flush();
+        entityManager.clear();
+
+        // then
+        assertThat(interviewSessionRepository.findOldestQuestionRequestedAt(InterviewSessionStatus.WAITING_FOR_QUESTION))
+                .hasValue(BASE);
+        InterviewSession found = interviewSessionRepository.findByInterviewSessionId(session.getInterviewSessionId())
+                .orElseThrow();
+        assertThat(found.getAiRequestAttempts()).isEqualTo(2);
+        assertThat(found.getAiLastRequestedAt()).isEqualTo(BASE.plusHours(1));
+    }
+
+    private InterviewSession requested(
+            Applicant applicant, InterviewSessionStatus status, Integer attempts, LocalDateTime lastRequestedAt) {
+        return InterviewSession.builder().applicant(applicant).quarter("2026Q4").sessionStatus(status)
+                .aiRequestAttempts(attempts).aiLastRequestedAt(lastRequestedAt).build();
     }
 
     private ApplicantJobPosting posting(Applicant applicant, String companyName) {
