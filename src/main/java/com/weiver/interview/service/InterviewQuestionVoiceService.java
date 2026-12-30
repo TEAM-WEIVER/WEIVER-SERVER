@@ -86,7 +86,8 @@ public class InterviewQuestionVoiceService {
     private String createAudioUrl(QuestionVoiceCommand command) {
         try {
             SynthesizedAudio audio = speechSynthesizer.synthesize(command.question());
-            String uploadedUrl = s3Service.privateUploadBytes(audio.data(), objectKey(command), audio.mimeType());
+            String objectKey = objectKey(s3Dir, command.interviewSessionId(), command.sequence());
+            String uploadedUrl = s3Service.privateUploadBytes(audio.data(), objectKey, audio.mimeType());
             return s3Service.getPresignedUrl(uploadedUrl);
         } catch (BusinessException e) {
             log.warn("[Speech] 질문 음성을 만들지 못해 텍스트만 푸시합니다. sessionId={}, sequence={}, errorCode={}",
@@ -123,8 +124,9 @@ public class InterviewQuestionVoiceService {
         }
     }
 
-    private String objectKey(QuestionVoiceCommand command) {
-        return s3Dir + "/" + command.interviewSessionId() + "/" + command.sequence() + ".wav";
+    /** 질문 음성의 S3 객체 키 규칙. 탈퇴 삭제도 이 규칙으로 파일을 찾는다(#216). */
+    public static String objectKey(String s3Dir, UUID interviewSessionId, Integer sequence) {
+        return s3Dir + "/" + interviewSessionId + "/" + sequence + ".wav";
     }
 
     /**

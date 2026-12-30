@@ -152,7 +152,10 @@ public class ApplicantAuthController {
 
     @Operation(
             summary = "회원 탈퇴",
-            description = "현재 로그인한 구직자 계정을 탈퇴 처리합니다.<br>" +
+            description = "현재 로그인한 구직자 계정과 이력서, 지원 공고, 면접, 문의 등 모든 데이터를 바로 삭제합니다. 되돌릴 수 없습니다.<br>" +
+                    "프로필 사진, 포트폴리오, 질문 음성 파일도 함께 삭제합니다.<br>" +
+                    "탈퇴한 이메일로 다시 가입할 수 있습니다.<br>" +
+                    "카카오가 연결된 계정은 409 `KAKAO_WITHDRAWAL_UNAVAILABLE`로 거부합니다.<br>" +
                     "탈퇴 성공 시 저장된 Refresh Token을 삭제하고 Refresh Token Cookie를 즉시 만료시킵니다.<br>" +
                     "기존 Access Token도 다음 요청부터 401 `INVALID_TOKEN`으로 거부됩니다.<br>" +
                     "Authorization Header에 Bearer Access Token이 필요합니다."

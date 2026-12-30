@@ -31,6 +31,7 @@ import com.weiver.auth.service.ApplicantVerificationCodeGenerator;
 import com.weiver.auth.service.dto.ApplicantLoginResult;
 import com.weiver.auth.service.EmailVerificationService;
 import com.weiver.auth.service.KakaoApplicantAccountService;
+import com.weiver.applicant.service.ApplicantDataDeletionService;
 import com.weiver.applicant.service.ApplicantProvider;
 import com.weiver.global.common.UserRole;
 import com.weiver.global.exception.BusinessException;
@@ -60,7 +61,6 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
-import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
@@ -89,6 +89,7 @@ public class ApplicantAuthServiceTest {
     @Mock private RefreshTokenRepository refreshTokenRepository;
     @Mock private TokenVersionRepository tokenVersionRepository;
     @Mock private ApplicantProvider applicantProvider;
+    @Mock private ApplicantDataDeletionService applicantDataDeletionService;
     @Mock private ApplicantEmailSendLimitRepository emailSendLimitRepository;
     @Mock private LoginAttemptRepository loginAttemptRepository;
 
@@ -739,7 +740,7 @@ public class ApplicantAuthServiceTest {
     }
 
     @Test
-    @DisplayName("회원탈퇴 성공 시 Applicant를 soft-delete한 뒤, RefreshToken을 지우고 토큰 버전을 올려 기존 액세스 토큰을 무효화한다(#249)")
+    @DisplayName("회원탈퇴 성공 시 지원자 데이터를 삭제한 뒤, RefreshToken을 지우고 토큰 버전을 올려 기존 액세스 토큰을 무효화한다(#249)")
     public void withdraw_success() {
         // given
         String publicId = "uuid-applicant-5";
@@ -753,21 +754,15 @@ public class ApplicantAuthServiceTest {
         ReflectionTestUtils.setField(applicant, "applicantId", 5L);
 
         when(applicantRepository.findByPublicIdAndDeletedFalseForUpdate(publicId)).thenReturn(Optional.of(applicant));
-        // 세션 무효화는 엔티티 탈퇴 처리 뒤에 일어난다
-        doAnswer(invocation -> {
-            assertThat(applicant.isDeleted()).isTrue();
-            return null;
-        }).when(refreshTokenRepository).deleteByPublicId(publicId, UserRole.APPLICANT);
 
         // when
         applicantAuthService.withdraw(publicId);
 
-        // then: 리프레시 토큰 삭제 → 토큰 버전 증가 순서다(재발급과 겹칠 때의 틈을 막는 순서)
-        InOrder sessionOrder = inOrder(refreshTokenRepository, tokenVersionRepository);
+        // then: 데이터 삭제 → 리프레시 토큰 삭제 → 토큰 버전 증가 순서다(뒤의 둘은 재발급과 겹칠 때의 틈을 막는 순서)
+        InOrder sessionOrder = inOrder(applicantDataDeletionService, refreshTokenRepository, tokenVersionRepository);
+        sessionOrder.verify(applicantDataDeletionService).deleteAll(applicant);
         sessionOrder.verify(refreshTokenRepository).deleteByPublicId(publicId, UserRole.APPLICANT);
         sessionOrder.verify(tokenVersionRepository).increaseVersion(publicId, UserRole.APPLICANT);
-        assertThat(applicant.isDeleted()).isTrue();
-        assertThat(applicant.getDeletedAt()).isNotNull();
     }
 
     @Test
@@ -832,7 +827,7 @@ public class ApplicantAuthServiceTest {
 
         assertThat(applicant.isDeleted()).isFalse();
         assertThat(applicant.getStatus()).isEqualTo(ApplicantStatus.ACTIVE);
-        verifyNoInteractions(refreshTokenRepository, tokenVersionRepository);
+        verifyNoInteractions(applicantDataDeletionService, refreshTokenRepository, tokenVersionRepository);
     }
 
     @Test

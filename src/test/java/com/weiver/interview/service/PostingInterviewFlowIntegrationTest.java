@@ -24,6 +24,7 @@ import com.weiver.applicant.repository.ApplicantAnalysisSubmissionRepository;
 import com.weiver.applicant.repository.ApplicantRepository;
 import com.weiver.applicant.service.ApplicantAnalysisSnapshotService;
 import com.weiver.applicant.service.ApplicantAnalysisSubmissionService;
+import com.weiver.applicant.service.ApplicantDataDeletionService;
 import com.weiver.applicant.service.ApplicantProvider;
 import com.weiver.applicant.service.ResumeItemService;
 import com.weiver.applicant.service.ResumeScope;
@@ -313,6 +314,7 @@ class PostingInterviewFlowIntegrationTest {
     @MockitoBean private ApplicantPasswordReauthTokenRepository passwordReauthTokenRepository;
     @MockitoBean private ApplicantSignupTokenRepository signupTokenRepository;
     @MockitoBean private EmailVerificationService emailVerificationService;
+    @MockitoBean private ApplicantDataDeletionService applicantDataDeletionService;
 
     @LocalServerPort private int port;
     @Autowired private TestRestTemplate http;

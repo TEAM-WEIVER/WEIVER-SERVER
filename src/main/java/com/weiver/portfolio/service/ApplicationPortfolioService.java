@@ -137,8 +137,8 @@ public class ApplicationPortfolioService {
 
     /**
      * 교체·삭제로 떼어 낸 파일 중 지워도 되는 키. 이 공고의 제출본이 참조하는 PDF는 AI가 제출 당시 파일을 읽을 수 있게
-     * 남기고 null을 돌려준다. 공고 행 잠금 안에서 부르므로 같은 공고의 제출과 겹치지 않는다. 남긴 파일의 보존 기간과
-     * 파기는 #216에서 정한다.
+     * 남기고 null을 돌려준다. 공고 행 잠금 안에서 부르므로 같은 공고의 제출과 겹치지 않는다. 남긴 파일은
+     * 탈퇴할 때 {@code ApplicantDataDeletionService}가 지운다(#216).
      */
     private String releasableKey(Long postingId, String fileKey) {
         String objectKey = storage.resolveObjectLocation(fileKey).map(S3ObjectLocation::key).orElse(null);
