@@ -43,6 +43,7 @@ import com.weiver.jobposting.service.ApplicantJobPostingService;
 import com.weiver.jobposting.service.InterviewReadiness;
 import com.weiver.jobposting.service.InterviewReadinessService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -59,6 +60,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
+@Slf4j
 @Service
 @Transactional
 @RequiredArgsConstructor
@@ -174,7 +176,8 @@ public class InterviewFlowService {
     }
 
     /**
-     * AI가 생성한 질문을 transcript에 멱등 append하고, 종료 질문이면 종료 처리한다.
+     * AI가 생성한 질문을 transcript에 append하고, 종료 질문이면 종료 처리한다.
+     * 기다리던 순번의 질문만 받는다. 중복되거나 늦게 온 질문은 로그만 남기고 상태를 바꾸지 않는다(#280).
      * 일반 질문은 커밋 후 TTS 작업을 전용 스레드풀에 넘기며, QUESTION_READY(텍스트 + 음성)는 그쪽에서 푸시한다.
      */
     public void handleQuestionGenerated(InterviewQuestionGeneratedData data) {
@@ -183,19 +186,16 @@ public class InterviewFlowService {
 
         InterviewSession session = getSessionForUpdate(data.interviewSessionId());
         validateEventApplicant(session, data.applicantId());
-        boolean wasWaitingForQuestion = session.getSessionStatus() == InterviewSessionStatus.WAITING_FOR_QUESTION;
 
-        boolean appended = session.appendQuestion(
-                data.nextQuestionCode(),
-                data.sequence(),
-                data.question()
-        );
-        if (!appended) {
+        if (session.getSessionStatus() != InterviewSessionStatus.WAITING_FOR_QUESTION
+                || data.sequence() != session.nextQuestionSequence()) {
+            log.warn("[Interview] 기다리지 않는 질문 회신을 무시합니다. sessionId={}, status={}, sequence={}",
+                    session.getInterviewSessionId(), session.getSessionStatus(), data.sequence());
             return;
         }
-        if (wasWaitingForQuestion) {
-            aiRoundtripMetrics.record(AiFlow.INTERVIEW_QUESTION, AiOutcome.COMPLETED, session.getQuestionRequestedAt());
-        }
+
+        session.appendQuestion(data.nextQuestionCode(), data.sequence(), data.question());
+        aiRoundtripMetrics.record(AiFlow.INTERVIEW_QUESTION, AiOutcome.COMPLETED, session.getQuestionRequestedAt());
 
         if (isEndQuestion(data.nextQuestionCode())) {
             // 면접 Q&A 종료 표시까지만. 실제 제출(transcript 저장 요청)은 구직자가
@@ -227,16 +227,21 @@ public class InterviewFlowService {
      * 구직자가 종료된 면접의 분석(최종 평가)을 직접 요청한다("면접 결과 제출하기").
      *
      * <p>AI 서버에 transcript 저장을 요청하고, 저장 완료 이벤트를 받으면 이어서 리포트 생성을 요청한다.
+     * 제출한 뒤 실패한 면접은 다시 제출할 수 있으며 transcript 저장부터 다시 한다(#280).
      *
      * @throws BusinessException 면접이 종료되지 않았거나({@link ErrorCode#INTERVIEW_NOT_FINISHED}),
-     *                           이미 분석을 요청했거나 복구 불가 상태인 경우
+     *                           이미 분석을 요청했거나 제출하기 전에 실패한 경우
      *                           ({@link ErrorCode#INTERVIEW_ANALYSIS_ALREADY_REQUESTED})
      */
     public InterviewAnalysisSubmitResponse requestAnalysis(UUID interviewSessionId, String applicantPublicId) {
         InterviewSession session = getSessionForApplicant(interviewSessionId, applicantPublicId);
         InterviewSessionStatus status = session.getSessionStatus();
 
-        if (status != InterviewSessionStatus.FINISHED) {
+        if (status == InterviewSessionStatus.FAILED && session.getTranscriptSaveRequestedAt() == null) {
+            throw new BusinessException(ErrorCode.INTERVIEW_ANALYSIS_ALREADY_REQUESTED,
+                    "질문을 받지 못해 끝난 면접입니다. 새 면접을 시작해 주세요.");
+        }
+        if (status != InterviewSessionStatus.FINISHED && status != InterviewSessionStatus.FAILED) {
             throw new BusinessException(isSubmitted(status)
                     ? ErrorCode.INTERVIEW_ANALYSIS_ALREADY_REQUESTED
                     : ErrorCode.INTERVIEW_NOT_FINISHED);
@@ -253,6 +258,7 @@ public class InterviewFlowService {
 
     /**
      * AI 서버의 transcript 저장 완료를 반영하고 최종 리포트 생성 요청 이벤트를 발행한다.
+     * 이미 처리했거나 실패로 끝난 세션의 늦은 회신은 로그만 남기고 상태를 바꾸지 않는다(#280).
      */
     public void handleTranscriptSaved(InterviewTranscriptSavedData data) {
         validateTranscriptSaved(data);
@@ -260,7 +266,10 @@ public class InterviewFlowService {
         InterviewSession session = getSessionForUpdate(data.interviewSessionId());
         validateEventApplicant(session, data.applicantId());
 
-        if (isTranscriptAlreadyProcessed(session.getSessionStatus())) {
+        if (session.getSessionStatus() == InterviewSessionStatus.FAILED
+                || isTranscriptAlreadyProcessed(session.getSessionStatus())) {
+            log.warn("[Interview] 늦게 온 스크립트 저장 회신을 무시합니다. sessionId={}, status={}, saved={}",
+                    session.getInterviewSessionId(), session.getSessionStatus(), data.saved());
             return;
         }
         if (session.getSessionStatus() != InterviewSessionStatus.TRANSCRIPT_SAVE_REQUESTED) {
@@ -291,6 +300,9 @@ public class InterviewFlowService {
      *   <li>지원자 단위 {@code TechnicalSkillReport} 스킬 태그 · {@code CultureReport} 컬처핏 스타일</li>
      * </ul>
      *
+     * <p>리포트를 요청한 적이 있으면 실패했거나 다시 제출한 세션의 늦은 리포트도 받아 완료한다. 제출한 뒤에는 답변이
+     * 바뀌지 않아 이전 시도의 리포트도 같은 면접 내용을 평가한 것이다(#280).
+     *
      * <p>지원자 단위 리포트는 여러 세션의 회신과 공통 분석 완료가 함께 쓰므로 지원자 행을 잠가 직렬화한다.
      */
     public void handleReportCompleted(InterviewReportCompletedData data) {
@@ -302,11 +314,13 @@ public class InterviewFlowService {
         validateEventApplicant(session, data.applicantId());
 
         if (session.getSessionStatus() != InterviewSessionStatus.REPORT_REQUESTED
-                && session.getSessionStatus() != InterviewSessionStatus.REPORT_COMPLETED) {
+                && session.getSessionStatus() != InterviewSessionStatus.REPORT_COMPLETED
+                && session.getReportRequestedAt() == null) {
             throw new NonRetryableEventException("interview report completed event is out of order");
         }
 
-        // 재수신(REPORT_COMPLETED)은 지연 지표에 다시 넣지 않는다.
+        // 재수신(REPORT_COMPLETED)과 FAILED·TRANSCRIPT_SAVE_REQUESTED에서 받은 늦은 리포트는 지연 지표에 넣지 않는다.
+        // 재제출이 REPORT_REQUESTED까지 간 뒤 온 이전 시도의 리포트는 새 회신과 구분할 수 없어 짧은 지연으로 기록된다.
         boolean wasReportRequested = session.getSessionStatus() == InterviewSessionStatus.REPORT_REQUESTED;
 
         Applicant applicant = lockedApplicant
@@ -648,8 +662,8 @@ public class InterviewFlowService {
      * <p>서버가 화면에 함께 읽는 {@code rationale}·{@code evidence_ids}·{@code evidence}는 검증하지 않는다. 없으면 빈 값으로
      * 읽는다. {@code evaluation_version}도 보지 않는다(#251 결정).
      *
-     * <p>실패하면 저장하지 않고 재처리 불가로 거부한다. 공통 리스너가 에러 로그를 남기고 DLQ로 보내며, 세션은
-     * {@code REPORT_REQUESTED}에 남는다. 운영자가 멈춘 세션을 바로 찾도록 메시지에 세션 ID를 넣는다.
+     * <p>실패하면 저장하지 않고 재처리 불가로 거부한다. 공통 리스너가 에러 로그를 남기고 DLQ로 보내며, 세션
+     * 상태는 바뀌지 않는다. 운영자가 멈춘 세션을 바로 찾도록 메시지에 세션 ID를 넣는다.
      */
     private void validateEvaluation(Map<String, Object> evaluation, UUID interviewSessionId) {
         String where = " (interview_session_id=" + interviewSessionId + ")";
@@ -704,15 +718,14 @@ public class InterviewFlowService {
     }
 
     /**
-     * 이미 분석을 요청한(또는 처리 진행/완료/복구 불가) 상태인지 판정한다.
-     * FINISHED(제출 대기)는 포함하지 않고, FAILED는 재제출해도 복구되지 않으므로 포함한다.
+     * 이미 분석을 요청한(또는 처리 진행/완료) 상태인지 판정한다.
+     * FINISHED(제출 대기)와 FAILED(제출한 적이 있으면 재제출 가능)는 포함하지 않는다.
      */
     private boolean isSubmitted(InterviewSessionStatus status) {
         return status == InterviewSessionStatus.TRANSCRIPT_SAVE_REQUESTED
                 || status == InterviewSessionStatus.TRANSCRIPT_SAVED
                 || status == InterviewSessionStatus.REPORT_REQUESTED
-                || status == InterviewSessionStatus.REPORT_COMPLETED
-                || status == InterviewSessionStatus.FAILED;
+                || status == InterviewSessionStatus.REPORT_COMPLETED;
     }
 
     private boolean isTranscriptAlreadyProcessed(InterviewSessionStatus status) {

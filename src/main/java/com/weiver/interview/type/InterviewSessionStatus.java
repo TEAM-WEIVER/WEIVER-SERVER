@@ -19,7 +19,7 @@ public enum InterviewSessionStatus {
     TRANSCRIPT_SAVED("스크립트 저장 완료"), // AI 서버에 면접 스크립트 저장 완료
     REPORT_REQUESTED("리포트 생성 요청"), // 최종 평가(보고서) 요청 발행
     REPORT_COMPLETED("리포트 생성 완료"), // 최종 평가(보고서) 저장 완료
-    FAILED("실패"); // 재처리 초과 또는 복구 불가
+    FAILED("실패"); // AI 처리를 끝내지 못함. 제출한 적이 있으면 다시 제출할 수 있다
 
     /** AI 회신을 기다리는 상태. 답변을 기다리거나(QUESTION_READY) 제출 전인(FINISHED) 세션은 들어가지 않는다. */
     public static final Set<InterviewSessionStatus> AWAITING_AI = Collections.unmodifiableSet(

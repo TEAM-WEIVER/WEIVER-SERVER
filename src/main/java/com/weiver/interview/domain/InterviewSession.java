@@ -118,19 +118,17 @@ public class InterviewSession extends BaseTimeEntity {
         return transcript != null ? transcript : List.of();
     }
 
-    public boolean appendQuestion(String questionCode, Integer sequence, String question) {
+    /** 다음에 받을 질문의 순번. 마지막 질문의 순번 + 1이고, 질문이 없으면 1이다. */
+    public int nextQuestionSequence() {
+        List<InterviewTurnDTO> turns = getTranscript();
+        return turns.isEmpty() ? 1 : turns.get(turns.size() - 1).sequence() + 1;
+    }
+
+    public void appendQuestion(String questionCode, Integer sequence, String question) {
         List<InterviewTurnDTO> turns = new ArrayList<>(getTranscript());
-        boolean duplicated = turns.stream()
-                .anyMatch(turn -> matches(turn, questionCode, sequence));
-
-        if (duplicated) {
-            return false;
-        }
-
         turns.add(InterviewTurnDTO.questionOnly(questionCode, sequence, question));
         this.transcript = turns;
         updateCurrentQuestion(sequence, questionCode, question);
-        return true;
     }
 
     public InterviewTurnDTO updateAnswer(String questionCode, Integer sequence, String answer) {
@@ -148,15 +146,6 @@ public class InterviewSession extends BaseTimeEntity {
         }
 
         return null;
-    }
-
-    private boolean matches(InterviewTurnDTO turn, String questionCode, Integer sequence) {
-        if (turn == null) {
-            return false;
-        }
-
-        return Objects.equals(turn.questionCode(), questionCode)
-                && Objects.equals(turn.sequence(), sequence);
     }
 
     private boolean matchesExactly(InterviewTurnDTO turn, String questionCode, Integer sequence) {

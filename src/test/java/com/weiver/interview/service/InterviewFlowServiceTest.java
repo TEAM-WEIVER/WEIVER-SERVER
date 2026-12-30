@@ -782,6 +782,47 @@ class InterviewFlowServiceTest {
         verifyNoInteractions(interviewQuestionVoiceService);
     }
 
+    @ParameterizedTest(name = "[{index}] status={0}")
+    @EnumSource(value = InterviewSessionStatus.class, names = {"QUESTION_READY", "FINISHED", "FAILED"})
+    @DisplayName("질문을 기다리지 않는 세션에 늦게 온 질문은 순번이 맞아도 무시한다")
+    void handleQuestionGenerated_IgnoresReplyWhenNotWaiting(InterviewSessionStatus status) {
+        // given
+        UUID sessionId = UUID.randomUUID();
+        InterviewTurnDTO turn = new InterviewTurnDTO("S_01_00", 1, "첫 질문", "첫 답변");
+        InterviewSession session = session(sessionId, applicant(), status, List.of(turn));
+        given(interviewSessionRepository.findWithLockByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+
+        // when
+        interviewFlowService.handleQuestionGenerated(
+                new InterviewQuestionGeneratedData(1L, sessionId, "S_02_00", 2, "늦은 질문"));
+
+        // then
+        assertThat(session.getSessionStatus()).isEqualTo(status);
+        assertThat(session.getTranscript()).containsExactly(turn);
+        verifyNoInteractions(interviewQuestionVoiceService, messagingTemplate);
+    }
+
+    @ParameterizedTest(name = "[{index}] sequence={0}")
+    @ValueSource(ints = {1, 3})
+    @DisplayName("다음 질문을 기다리는 중에도 순번이 다른 질문은 무시한다")
+    void handleQuestionGenerated_IgnoresUnexpectedSequence(int sequence) {
+        // given
+        UUID sessionId = UUID.randomUUID();
+        InterviewTurnDTO turn = new InterviewTurnDTO("S_01_00", 1, "첫 질문", "첫 답변");
+        InterviewSession session = session(sessionId, applicant(), InterviewSessionStatus.WAITING_FOR_QUESTION,
+                List.of(turn));
+        given(interviewSessionRepository.findWithLockByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+
+        // when
+        interviewFlowService.handleQuestionGenerated(
+                new InterviewQuestionGeneratedData(1L, sessionId, "S_09_00", sequence, "다른 질문"));
+
+        // then
+        assertThat(session.getSessionStatus()).isEqualTo(InterviewSessionStatus.WAITING_FOR_QUESTION);
+        assertThat(session.getTranscript()).containsExactly(turn);
+        verifyNoInteractions(interviewQuestionVoiceService, messagingTemplate);
+    }
+
     @Test
     @DisplayName("새 질문이 생성되면 transcript에 append하고 QUESTION_READY 상태로 바꾼 뒤 TTS 작업을 위임한다")
     void handleQuestionGenerated_AppendsQuestionAndDispatchesVoice() {
@@ -928,8 +969,8 @@ class InterviewFlowServiceTest {
     }
 
     @Test
-    @DisplayName("복구 불가(FAILED) 세션도 재제출할 수 없다")
-    void requestAnalysis_RejectsFailedSession() {
+    @DisplayName("제출하기 전에 실패한 면접은 제출할 수 없고 새 면접을 안내한다")
+    void requestAnalysis_RejectsSessionFailedBeforeSubmission() {
         Applicant applicant = applicant();
         UUID sessionId = UUID.randomUUID();
         InterviewSession session = session(sessionId, applicant, InterviewSessionStatus.FAILED, List.of());
@@ -938,10 +979,33 @@ class InterviewFlowServiceTest {
 
         assertThatThrownBy(() -> interviewFlowService.requestAnalysis(sessionId, APPLICANT_PUBLIC_ID))
                 .isInstanceOf(BusinessException.class)
+                .hasMessage("질문을 받지 못해 끝난 면접입니다. 새 면접을 시작해 주세요.")
                 .extracting("code")
                 .isEqualTo(ErrorCode.INTERVIEW_ANALYSIS_ALREADY_REQUESTED);
 
+        assertThat(session.getSessionStatus()).isEqualTo(InterviewSessionStatus.FAILED);
         verifyNoInteractions(domainEventPublisher);
+    }
+
+    @Test
+    @DisplayName("제출한 적이 있는 실패 면접은 다시 제출할 수 있고 스크립트 저장부터 다시 요청한다")
+    void requestAnalysis_AllowsFailedSessionSubmittedBefore() {
+        // given
+        UUID sessionId = UUID.randomUUID();
+        LocalDateTime firstSubmittedAt = LocalDateTime.now().minusHours(1);
+        InterviewSession session = failedSession(sessionId, firstSubmittedAt, null);
+        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+
+        // when
+        InterviewAnalysisSubmitResponse response = interviewFlowService.requestAnalysis(sessionId, APPLICANT_PUBLIC_ID);
+
+        // then
+        assertThat(response.status()).isEqualTo(InterviewSessionStatus.TRANSCRIPT_SAVE_REQUESTED.name());
+        assertThat(session.getSessionStatus()).isEqualTo(InterviewSessionStatus.TRANSCRIPT_SAVE_REQUESTED);
+        assertThat(session.getTranscriptSaveRequestedAt()).isAfter(firstSubmittedAt);
+        ArgumentCaptor<EventEnvelope<?>> eventCaptor = ArgumentCaptor.forClass(EventEnvelope.class);
+        verify(domainEventPublisher).publishAfterCommit(eventCaptor.capture());
+        assertThat(eventCaptor.getValue().eventType()).isEqualTo(EventType.INTERVIEW_TRANSCRIPT_SAVE_REQUESTED);
     }
 
     @Test
@@ -1021,6 +1085,24 @@ class InterviewFlowServiceTest {
                 .isInstanceOf(NonRetryableEventException.class)
                 .hasMessage("interview transcript saved event is out of order");
 
+        verifyNoInteractions(domainEventPublisher);
+    }
+
+    @ParameterizedTest(name = "[{index}] saved={0}")
+    @ValueSource(booleans = {true, false})
+    @DisplayName("실패한 면접에 늦게 온 스크립트 저장 회신은 성공과 실패 모두 무시한다")
+    void handleTranscriptSaved_IgnoresFailedSession(boolean saved) {
+        // given
+        UUID sessionId = UUID.randomUUID();
+        InterviewSession session = failedSession(sessionId, LocalDateTime.now().minusHours(1), null);
+        given(interviewSessionRepository.findWithLockByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+
+        // when
+        interviewFlowService.handleTranscriptSaved(new InterviewTranscriptSavedData(1L, sessionId, saved));
+
+        // then
+        assertThat(session.getSessionStatus()).isEqualTo(InterviewSessionStatus.FAILED);
+        assertThat(meterRegistry.find("weiver.ai.roundtrip").timers()).isEmpty();
         verifyNoInteractions(domainEventPublisher);
     }
 
@@ -1271,6 +1353,47 @@ class InterviewFlowServiceTest {
                 .isInstanceOf(NonRetryableEventException.class)
                 .hasMessage("interview report completed event is out of order");
 
+        verifyNoInteractions(detailAnalysisReportRepository);
+    }
+
+    @Test
+    @DisplayName("리포트를 요청한 뒤 실패한 면접에 늦게 온 리포트는 저장하고 완료로 바꾸며 지연은 기록하지 않는다")
+    void handleReportCompleted_AcceptsLateReportAfterFailure() {
+        // given
+        Applicant applicant = applicant();
+        UUID sessionId = UUID.randomUUID();
+        InterviewSession session = failedSession(
+                sessionId, LocalDateTime.now().minusHours(2), LocalDateTime.now().minusHours(1));
+        given(interviewSessionRepository.findWithLockByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        given(applicantRepository.findWithLockByApplicantId(1L)).willReturn(Optional.of(applicant));
+        given(detailAnalysisReportRepository.findByInterviewSession_InterviewSessionId(sessionId)).willReturn(Optional.empty());
+        given(technicalSkillReportRepository.findByApplicant_ApplicantId(1L)).willReturn(Optional.empty());
+        given(cultureReportRepository.findByApplicant_ApplicantId(1L)).willReturn(Optional.empty());
+
+        // when
+        interviewFlowService.handleReportCompleted(
+                reportCompleted(sessionId, validEvaluation(), new CultureAxisData(0.1, 0.1)));
+
+        // then
+        verify(detailAnalysisReportRepository).save(any(DetailAnalysisReport.class));
+        assertThat(session.getSessionStatus()).isEqualTo(InterviewSessionStatus.REPORT_COMPLETED);
+        assertThat(meterRegistry.find("weiver.ai.roundtrip").timers()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("리포트를 요청한 적이 없는 실패 면접의 리포트는 순서 오류로 거절한다")
+    void handleReportCompleted_RejectsFailedSessionWithoutReportRequest() {
+        // given
+        UUID sessionId = UUID.randomUUID();
+        InterviewSession session = failedSession(sessionId, LocalDateTime.now().minusHours(1), null);
+        given(interviewSessionRepository.findWithLockByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+
+        // when & then
+        assertThatThrownBy(() -> interviewFlowService.handleReportCompleted(
+                reportCompleted(sessionId, validEvaluation(), new CultureAxisData(0.1, 0.1))))
+                .isInstanceOf(NonRetryableEventException.class)
+                .hasMessage("interview report completed event is out of order");
+        assertThat(session.getSessionStatus()).isEqualTo(InterviewSessionStatus.FAILED);
         verifyNoInteractions(detailAnalysisReportRepository);
     }
 
@@ -1759,6 +1882,22 @@ class InterviewFlowServiceTest {
         return TechnicalSkillReport.builder()
                 .job("DEVELOPER")
                 .role("BACKEND")
+                .build();
+    }
+
+    /** 제출한 뒤 실패한 세션. reportRequestedAt이 null이면 스크립트 저장 단계에서 실패한 것이다. */
+    private InterviewSession failedSession(
+            UUID sessionId,
+            LocalDateTime transcriptSaveRequestedAt,
+            LocalDateTime reportRequestedAt
+    ) {
+        return InterviewSession.builder()
+                .interviewSessionId(sessionId)
+                .applicant(applicant())
+                .quarter("2026Q4")
+                .sessionStatus(InterviewSessionStatus.FAILED)
+                .transcriptSaveRequestedAt(transcriptSaveRequestedAt)
+                .reportRequestedAt(reportRequestedAt)
                 .build();
     }
 
