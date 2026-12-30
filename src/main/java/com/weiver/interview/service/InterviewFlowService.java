@@ -126,8 +126,11 @@ public class InterviewFlowService {
      * 지원자 답변을 기존 질문 turn에 반영하고 다음 질문 생성 요청 이벤트를 발행한다.
      *
      * <p>job·role은 세션에 저장된 공고의 최초 성공 분석에서 다시 읽는다. 공고가 없는 과거 세션이나 인정된 성공이 없는 세션은
-     * 다른 값으로 메우지 않고 거절하며, 이때 트랜잭션이 롤백되어 답변도 반영되지 않는다. 다음 질문을 기다리는 중의 재제출도
-     * 같은 기준으로 거절하고, 통과하면 답변만 갱신하며 질문을 다시 요청하지 않는다.
+     * 다른 값으로 메우지 않고 거절한다.
+     *
+     * <p>이미 보낸 답변은 바꿀 수 없다. 답변이 바뀌면 AI 요청의 해시가 달라져 같은 질문의 재요청이 계속 실패한다(#280).
+     *
+     * @throws BusinessException {@link #validateAnswerTarget}과 같은 기준으로 거절한다
      */
     public InterviewWebSocketMessageResponse submitAnswer(
             UUID interviewSessionId,
@@ -135,25 +138,14 @@ public class InterviewFlowService {
             InterviewAnswerSubmitRequest request
     ) {
         InterviewSession session = getSessionForApplicant(interviewSessionId, applicantPublicId);
-        if (isAnswerClosed(session.getSessionStatus())) {
-            throw new BusinessException(ErrorCode.INTERVIEW_ALREADY_COMPLETED);
-        }
+        requireAnswerable(session, request.questionCode(), request.sequence());
+        InterviewReadiness readiness = requireReadyAnalysis(session.getJobPosting());
 
-        boolean alreadyWaitingForQuestion = session.getSessionStatus() == InterviewSessionStatus.WAITING_FOR_QUESTION;
         InterviewTurnDTO answeredTurn = session.updateAnswer(
                 request.questionCode(),
                 request.sequence(),
                 request.answer()
         );
-        if (answeredTurn == null) {
-            throw new BusinessException(ErrorCode.BAD_REQUEST, "답변 대상 질문을 찾을 수 없습니다.");
-        }
-
-        InterviewReadiness readiness = requireReadyAnalysis(session.getJobPosting());
-        if (alreadyWaitingForQuestion) {
-            return InterviewWebSocketMessageResponse.answerAccepted(session.getInterviewSessionId());
-        }
-
         session.markQuestionRequested();
         publishQuestionRequested(session, readiness, answeredTurn, answeredTurn.sequence() + 1);
         return InterviewWebSocketMessageResponse.answerAccepted(session.getInterviewSessionId());
@@ -177,25 +169,7 @@ public class InterviewFlowService {
             Integer sequence
     ) {
         InterviewSession session = getSessionForApplicant(interviewSessionId, applicantPublicId);
-        InterviewSessionStatus status = session.getSessionStatus();
-
-        if (isAnswerClosed(status)) {
-            throw new BusinessException(ErrorCode.INTERVIEW_ALREADY_COMPLETED);
-        }
-        if (status != InterviewSessionStatus.QUESTION_READY) {
-            throw new BusinessException(ErrorCode.INTERVIEW_QUESTION_NOT_READY);
-        }
-
-        InterviewTurnDTO target = session.getTranscript().stream()
-                .filter(Objects::nonNull)
-                .filter(turn -> Objects.equals(turn.questionCode(), questionCode)
-                        && Objects.equals(turn.sequence(), sequence))
-                .findFirst()
-                .orElseThrow(() -> new BusinessException(ErrorCode.BAD_REQUEST, "답변 대상 질문을 찾을 수 없습니다."));
-
-        if (target.answer() != null) {
-            throw new BusinessException(ErrorCode.BAD_REQUEST, "이미 답변한 질문입니다.");
-        }
+        requireAnswerable(session, questionCode, sequence);
         requireReadyAnalysis(session.getJobPosting());
     }
 
@@ -694,6 +668,29 @@ public class InterviewFlowService {
                 throw new NonRetryableEventException(
                         "evaluation.criteria_summary." + key + ".score must be null or an integer from 1 to 5" + where);
             }
+        }
+    }
+
+    /** 지금 답변할 수 있는 질문인지 검사한다. 텍스트와 음성 답변이 같은 기준을 쓴다. */
+    private void requireAnswerable(InterviewSession session, String questionCode, Integer sequence) {
+        InterviewSessionStatus status = session.getSessionStatus();
+
+        if (isAnswerClosed(status)) {
+            throw new BusinessException(ErrorCode.INTERVIEW_ALREADY_COMPLETED);
+        }
+        if (status != InterviewSessionStatus.QUESTION_READY) {
+            throw new BusinessException(ErrorCode.INTERVIEW_QUESTION_NOT_READY);
+        }
+
+        InterviewTurnDTO target = session.getTranscript().stream()
+                .filter(Objects::nonNull)
+                .filter(turn -> Objects.equals(turn.questionCode(), questionCode)
+                        && Objects.equals(turn.sequence(), sequence))
+                .findFirst()
+                .orElseThrow(() -> new BusinessException(ErrorCode.BAD_REQUEST, "답변 대상 질문을 찾을 수 없습니다."));
+
+        if (target.answer() != null) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "이미 답변한 질문입니다.");
         }
     }
 

@@ -88,7 +88,6 @@ import com.weiver.global.speech.service.SpeechTranscriber;
 import com.weiver.interview.controller.InterviewController;
 import com.weiver.interview.controller.PostingInterviewController;
 import com.weiver.interview.domain.InterviewSession;
-import com.weiver.interview.dto.request.InterviewAnswerSubmitRequest;
 import com.weiver.interview.dto.request.InterviewStartRequest;
 import com.weiver.interview.dto.response.InterviewSessionDetailResponseDTO;
 import com.weiver.interview.dto.response.InterviewSessionSummaryResponseDTO;
@@ -983,37 +982,33 @@ class PostingInterviewFlowIntegrationTest {
     }
 
     @Test
-    @DisplayName("#261: 다음 질문 대기 중 재제출도 쓸 수 있는 분석이 없으면 저장된 답변을 바꾸지 않고, 있으면 답변만 바꾼다")
-    void resubmittedAnswer_ChangesRecordOnlyWithUsableAnalysis() throws Exception {
+    @DisplayName("#280: 이미 보낸 텍스트 답변은 다음 질문을 기다리는 중에도, 다음 질문이 온 뒤에도 거절하고 기록을 바꾸지 않는다")
+    void resubmittedAnswer_IsRejectedAndKeepsRecord() throws Exception {
         // given
         Applicant applicant = newApplicant();
-        String notAnalyzed = newPosting(applicant);
-        String analyzed = newPosting(applicant);
-        succeedAnalysis(applicant, analyzed, "DEVELOPER", "BACKEND");
+        String posting = newPosting(applicant);
+        succeedAnalysis(applicant, posting, "DEVELOPER", "BACKEND");
         InterviewTurnDTO answered = new InterviewTurnDTO("S_01_00", 1, "첫 질문", "첫 답변");
-        UUID withoutPosting = saveSession(applicant, null, InterviewSessionStatus.WAITING_FOR_QUESTION, answered);
-        UUID withoutSuccess = saveSession(applicant, notAnalyzed, InterviewSessionStatus.WAITING_FOR_QUESTION, answered);
-        UUID usable = saveSession(applicant, analyzed, InterviewSessionStatus.WAITING_FOR_QUESTION, answered);
+        InterviewTurnDTO current = InterviewTurnDTO.questionOnly("S_02_00", 2, "둘째 질문");
+        UUID waiting = saveSession(applicant, posting, InterviewSessionStatus.WAITING_FOR_QUESTION, answered);
+        UUID ready = saveSession(applicant, posting, InterviewSessionStatus.QUESTION_READY, answered, current);
         Map<String, Object> resubmission = Map.of("question_code", "S_01_00", "sequence", 1, "answer", "수정 답변");
 
         try (Wire wire = connect(applicant)) {
-            for (UUID sessionId : List.of(withoutPosting, withoutSuccess)) {
-                // when
-                wire.session().send("/app/interviews/" + sessionId + "/answers", resubmission);
+            // when & then: 다음 질문을 기다리는 중
+            wire.session().send("/app/interviews/" + waiting + "/answers", resubmission);
+            assertThat(frame(wire.frames(), "ERROR").path("error_code").asText())
+                    .isEqualTo("INTERVIEW_QUESTION_NOT_READY");
+            InterviewSession waitingSession = sessionRepository.findByInterviewSessionId(waiting).orElseThrow();
+            assertThat(waitingSession.getTranscript()).containsExactly(answered);
+            assertThat(waitingSession.getSessionStatus()).isEqualTo(InterviewSessionStatus.WAITING_FOR_QUESTION);
 
-                // then
-                assertThat(frame(wire.frames(), "ERROR").path("error_code").asText())
-                        .isEqualTo("APPLICANT_ANALYSIS_NOT_COMPLETED");
-                InterviewSession session = sessionRepository.findByInterviewSessionId(sessionId).orElseThrow();
-                assertThat(session.getTranscript()).containsExactly(answered);
-                assertThat(session.getSessionStatus()).isEqualTo(InterviewSessionStatus.WAITING_FOR_QUESTION);
-            }
-
-            // when & then: 분석이 있는 세션은 답변만 바뀌고 질문을 다시 요청하지 않는다.
-            wire.session().send("/app/interviews/" + usable + "/answers", resubmission);
-            frame(wire.frames(), "ANSWER_ACCEPTED");
-            assertThat(sessionRepository.findByInterviewSessionId(usable).orElseThrow().getTranscript().get(0).answer())
-                    .isEqualTo("수정 답변");
+            // when & then: 다음 질문이 온 뒤
+            wire.session().send("/app/interviews/" + ready + "/answers", resubmission);
+            assertThat(frame(wire.frames(), "ERROR").path("error_code").asText()).isEqualTo("BAD_REQUEST");
+            InterviewSession readySession = sessionRepository.findByInterviewSessionId(ready).orElseThrow();
+            assertThat(readySession.getTranscript()).containsExactly(answered, current);
+            assertThat(readySession.getSessionStatus()).isEqualTo(InterviewSessionStatus.QUESTION_READY);
             assertAiQueueEmpty();
         }
     }
@@ -1249,8 +1244,8 @@ class PostingInterviewFlowIntegrationTest {
     }
 
     @Test
-    @DisplayName("#280: 답변 재전송이 커밋되는 사이에 도착한 질문 회신은 기다렸다가 반영되고 DLQ로 가지 않는다")
-    void questionReply_WaitsForConcurrentAnswerAndDoesNotGoToDlq() throws Exception {
+    @DisplayName("#280: 세션 변경이 커밋되는 사이에 도착한 질문 회신은 기다렸다가 반영되고 DLQ로 가지 않는다")
+    void questionReply_WaitsForConcurrentUpdateAndDoesNotGoToDlq() throws Exception {
         // given
         Applicant applicant = newApplicant();
         String posting = newPosting(applicant);
@@ -1258,11 +1253,9 @@ class PostingInterviewFlowIntegrationTest {
         UUID sessionId = saveSession(applicant, posting, InterviewSessionStatus.WAITING_FOR_QUESTION,
                 new InterviewTurnDTO("S_01_00", 1, "첫 질문", "첫 답변"));
 
-        // when: 재전송한 답변을 DB에 쓰고 커밋하기 전에 다음 질문 회신이 실제 큐로 도착한다.
+        // when
         inTransaction(() -> {
-            flow.submitAnswer(sessionId, applicant.getPublicId(),
-                    new InterviewAnswerSubmitRequest("S_01_00", 1, "고친 답변"));
-            sessionRepository.flush();
+            updateSessionVersion(sessionId);
             sendResult(EventType.INTERVIEW_QUESTION_GENERATED, new InterviewQuestionGeneratedData(
                     applicant.getApplicantId(), sessionId, "S_02_00", 2, "둘째 질문"), UUID.randomUUID().toString());
             awaitBlockedByCurrentTransaction();
@@ -1274,7 +1267,7 @@ class PostingInterviewFlowIntegrationTest {
         InterviewSession session = sessionRepository.findByInterviewSessionId(sessionId).orElseThrow();
         assertThat(session.getSessionStatus()).isEqualTo(InterviewSessionStatus.QUESTION_READY);
         assertThat(session.getTranscript()).containsExactly(
-                new InterviewTurnDTO("S_01_00", 1, "첫 질문", "고친 답변"),
+                new InterviewTurnDTO("S_01_00", 1, "첫 질문", "첫 답변"),
                 InterviewTurnDTO.questionOnly("S_02_00", 2, "둘째 질문"));
     }
 
@@ -1771,10 +1764,10 @@ class PostingInterviewFlowIntegrationTest {
     }
 
     private UUID saveSession(Applicant applicant, String postingPublicId, InterviewSessionStatus status,
-                             InterviewTurnDTO turn) {
+                             InterviewTurnDTO... turns) {
         return sessionRepository.save(InterviewSession.builder().applicant(applicant)
                 .jobPosting(postingPublicId == null ? null : posting(postingPublicId))
-                .quarter("2026Q2").sessionStatus(status).transcript(List.of(turn)).build())
+                .quarter("2026Q2").sessionStatus(status).transcript(List.of(turns)).build())
                 .getInterviewSessionId();
     }
 

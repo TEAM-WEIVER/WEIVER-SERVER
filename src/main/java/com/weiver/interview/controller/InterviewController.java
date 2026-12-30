@@ -69,12 +69,14 @@ public class InterviewController {
     @Operation(
             summary = "AI 면접 답변 녹음 제출 (서버 STT)",
             description = "답변 녹음 파일을 서버가 텍스트로 변환해 답변으로 반영한다. 인식된 텍스트는 응답에 포함되지 않으며, "
-                    + "다음 질문은 기존처럼 STOMP `QUESTION_READY`로 전달된다. 기존 텍스트 답변 경로(STOMP `/answers`)도 유지된다.\n\n"
+                    + "다음 질문은 기존처럼 STOMP `QUESTION_READY`로 전달된다. 기존 텍스트 답변 경로(STOMP `/answers`)도 유지된다. "
+                    + "두 경로 모두 이미 보낸 답변은 바꿀 수 없다.\n\n"
                     + "- 요청: `multipart/form-data` — `file`(녹음 파일), `question_code`, `sequence` "
                     + "(+ `Authorization`, `X-XSRF-TOKEN` 헤더)\n"
                     + "- 허용 형식: `audio/webm`, `audio/ogg`, `audio/mp4` (브라우저 녹음 형식). 최대 10MB, 답변 최대 120초\n\n"
                     + "**오류 코드**\n"
                     + "- 400 `INTERVIEW_ANSWER_AUDIO_INVALID`: 빈 파일 또는 허용 외 형식 / 400 `INTERVIEW_ANSWER_TOO_LONG`: 녹음이 120초(+여유 5초) 초과\n"
+                    + "- 400 `BAD_REQUEST`: 대상 질문이 없거나 이미 답변한 질문\n"
                     + "- 413 `INTERVIEW_ANSWER_AUDIO_TOO_LARGE`: 업로드 한도(10MB) 초과\n"
                     + "- 409 `INTERVIEW_QUESTION_NOT_READY` / `INTERVIEW_ALREADY_COMPLETED`: 지금 답변할 수 없는 상태\n"
                     + "- 409 `APPLICANT_ANALYSIS_NOT_COMPLETED`: 공고가 없거나 공고 분석이 완료되지 않은 면접(음성 인식 전에 거절)\n"
