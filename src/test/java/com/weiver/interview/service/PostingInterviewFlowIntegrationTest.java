@@ -99,6 +99,7 @@ import com.weiver.interview.event.handler.InterviewQuestionGeneratedHandler;
 import com.weiver.interview.event.handler.InterviewReportCompletedHandler;
 import com.weiver.interview.event.handler.InterviewTranscriptSavedHandler;
 import com.weiver.interview.repository.InterviewSessionRepository;
+import com.weiver.interview.service.InterviewFlowService.RecoveryResult;
 import com.weiver.interview.type.InterviewSessionStatus;
 import com.weiver.interview.websocket.InterviewWebSocketController;
 import com.weiver.jobposting.dto.request.ApplicantJobPostingRequestDTO;
@@ -187,6 +188,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.YearMonth;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -198,6 +200,9 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import static com.weiver.interview.type.InterviewSessionStatus.REPORT_REQUESTED;
+import static com.weiver.interview.type.InterviewSessionStatus.TRANSCRIPT_SAVE_REQUESTED;
+import static com.weiver.interview.type.InterviewSessionStatus.WAITING_FOR_QUESTION;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
@@ -350,6 +355,7 @@ class PostingInterviewFlowIntegrationTest {
     @Autowired private PostingDocumentAnalysisResultService documentResults;
     @Autowired private JdbcTemplate jdbcTemplate;
     @Autowired private PlatformTransactionManager transactionManager;
+    @Autowired private MeterRegistry meterRegistry;
 
     /** 같은 브로커를 쓰는 앞선 테스트의 메시지가 남지 않게 한다. */
     @BeforeEach
@@ -1399,6 +1405,203 @@ class PostingInterviewFlowIntegrationTest {
         assertThat(session.getTranscript()).hasSize(1);
         assertThat(logicScore(sessionId, applicant.getPublicId())).isEqualTo(4);
         assertAiQueueEmpty();
+    }
+
+    @Test
+    @DisplayName("#280: 두 서버가 같은 세션을 동시에 재요청해도 AI 큐에는 한 번만 발행된다")
+    void recoverStalled_ConcurrentServersPublishOnce() throws Exception {
+        // given
+        Applicant applicant = newApplicant();
+        UUID sessionId = saveSubmittedSession(applicant);
+        List<CompletableFuture<RecoveryResult>> servers = new ArrayList<>();
+
+        // when: 두 서버가 모두 후보로 고른 뒤 같은 행의 잠금을 기다리게 한다
+        inTransaction(() -> {
+            jdbcTemplate.queryForList("select 1 from interview_sessions where interview_session_id = ? for update", sessionId);
+            for (int i = 0; i < 2; i++) {
+                servers.add(CompletableFuture.supplyAsync(() -> recover(sessionId, TRANSCRIPT_SAVE_REQUESTED)));
+            }
+            await().atMost(Duration.ofSeconds(10)).until(() -> jdbcTemplate.queryForObject(
+                    "select count(*) from pg_stat_activity where wait_event_type = 'Lock'", Integer.class) == 2);
+        });
+
+        // then
+        assertThat(servers).extracting(server -> server.get(10, TimeUnit.SECONDS))
+                .containsExactlyInAnyOrder(RecoveryResult.RETRIED, RecoveryResult.SKIPPED);
+        nextRequest(EventType.INTERVIEW_TRANSCRIPT_SAVE_REQUESTED, sessionId);
+        assertAiQueueEmpty();
+        assertThat(sessionRepository.findByInterviewSessionId(sessionId).orElseThrow().getAiRequestAttempts()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("#280: 회신 처리가 먼저 잠그면 재요청하지 않고, 재요청이 먼저 잠그면 회신은 기다렸다가 반영된다")
+    void recoverStalled_ReplyAndRetryRace_KeepsReply() throws Exception {
+        // given
+        Applicant applicant = newApplicant();
+        UUID replyFirst = saveSubmittedSession(applicant);
+        UUID retryFirst = saveSubmittedSession(applicant);
+        List<CompletableFuture<RecoveryResult>> server = new ArrayList<>();
+
+        // when: 회신이 먼저
+        inTransaction(() -> {
+            flow.handleTranscriptSaved(new InterviewTranscriptSavedData(applicant.getApplicantId(), replyFirst, true));
+            server.add(CompletableFuture.supplyAsync(() -> recover(replyFirst, TRANSCRIPT_SAVE_REQUESTED)));
+            awaitBlockedByCurrentTransaction();
+        });
+
+        // then
+        assertThat(server.get(0).get(10, TimeUnit.SECONDS)).isEqualTo(RecoveryResult.SKIPPED);
+        assertThat(sessionStatus(replyFirst)).isEqualTo(InterviewSessionStatus.REPORT_REQUESTED);
+        nextRequest(EventType.INTERVIEW_REPORT_REQUESTED, replyFirst);
+        assertAiQueueEmpty();
+
+        // when: 재요청이 먼저
+        inTransaction(() -> {
+            assertThat(recover(retryFirst, TRANSCRIPT_SAVE_REQUESTED)).isEqualTo(RecoveryResult.RETRIED);
+            sendTranscriptSaved(applicant, retryFirst, true);
+            awaitBlockedByCurrentTransaction();
+        });
+
+        // then
+        awaitStatusOrDeadLettered(retryFirst, InterviewSessionStatus.REPORT_REQUESTED);
+        assertDlqEmpty();
+        assertThat(sessionStatus(retryFirst)).isEqualTo(InterviewSessionStatus.REPORT_REQUESTED);
+        // 재요청은 이 트랜잭션이, 리포트 요청은 리스너가 커밋한 뒤 발행하므로 큐에 들어가는 순서는 정해지지 않는다.
+        assertThat(List.of(nextEventType(), nextEventType())).containsExactlyInAnyOrder(
+                "INTERVIEW_TRANSCRIPT_SAVE_REQUESTED", "INTERVIEW_REPORT_REQUESTED");
+        assertAiQueueEmpty();
+    }
+
+    @Test
+    @DisplayName("#280: 재요청 뒤 질문, 저장, 리포트 회신이 두 번씩 와도 문답과 리포트는 하나이고 DLQ는 비어 있다")
+    void recoverStalled_DuplicateRepliesAfterRetry_AreIgnored() throws Exception {
+        // given
+        Applicant applicant = newApplicant();
+        String posting = newPosting(applicant);
+        succeedAnalysis(applicant, posting, "DEVELOPER", "BACKEND");
+        UUID sessionId = flow.startInterview(applicant.getPublicId(), new InterviewStartRequest("TECHNICAL", posting))
+                .interviewSessionId();
+
+        // when & then: 질문
+        assertRetriedWithSameData(sessionId, WAITING_FOR_QUESTION, EventType.INTERVIEW_QUESTION_REQUESTED);
+        for (int i = 0; i < 2; i++) {
+            sendResult(EventType.INTERVIEW_QUESTION_GENERATED, new InterviewQuestionGeneratedData(
+                    applicant.getApplicantId(), sessionId, "E_01_00", 1, "종료"), UUID.randomUUID().toString());
+        }
+        awaitStatusOrDeadLettered(sessionId, InterviewSessionStatus.FINISHED);
+
+        // 스크립트 저장
+        flow.requestAnalysis(sessionId, applicant.getPublicId());
+        assertRetriedWithSameData(sessionId, TRANSCRIPT_SAVE_REQUESTED, EventType.INTERVIEW_TRANSCRIPT_SAVE_REQUESTED);
+        sendTranscriptSaved(applicant, sessionId, true);
+        sendTranscriptSaved(applicant, sessionId, true);
+        awaitStatusOrDeadLettered(sessionId, InterviewSessionStatus.REPORT_REQUESTED);
+
+        // 리포트. 두 번째 리포트가 반영되면 앞서 보낸 회신의 처리도 모두 끝난 것이다.
+        assertRetriedWithSameData(sessionId, REPORT_REQUESTED, EventType.INTERVIEW_REPORT_REQUESTED);
+        sendReport(applicant, sessionId, 4);
+        awaitReportCompletedOrDeadLettered(sessionId);
+        sendReport(applicant, sessionId, 5);
+        await().atMost(Duration.ofSeconds(10)).until(() ->
+                logicScore(sessionId, applicant.getPublicId()) == 5 || dlqMessageCount() > 0);
+
+        assertDlqEmpty();
+        assertAiQueueEmpty();
+        InterviewSession session = sessionRepository.findByInterviewSessionId(sessionId).orElseThrow();
+        assertThat(session.getSessionStatus()).isEqualTo(InterviewSessionStatus.REPORT_COMPLETED);
+        assertThat(session.getTranscript()).hasSize(1);
+        assertThat(count("detail_analysis_reports", applicant)).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("#280: saved=false 회신은 DLQ로 가지 않고 세션이 계속 기다리며, 시간이 지나면 스케줄러가 다시 요청하고 끝내 FAILED로 바꾼다")
+    void savedFalse_IsAckedAndRetriedOnSchedule() throws Exception {
+        // given: 다른 테스트가 남긴 세션은 재요청 대상이 되지 않게 한다
+        jdbcTemplate.update("update interview_sessions set ai_last_requested_at = ?", LocalDateTime.now());
+        Applicant applicant = newApplicant();
+        UUID sessionId = saveSubmittedSession(applicant);
+        List<Duration> waits = List.of(Duration.ofHours(1), Duration.ofHours(1));
+        InterviewRecoveryScheduler scheduler = new InterviewRecoveryScheduler(flow, sessionRepository, meterRegistry,
+                new InterviewRecoveryScheduler.Settings(Duration.ofMinutes(1), waits, waits, waits));
+        long failedReplies = failedTranscriptSaveReplies();
+
+        // when
+        sendTranscriptSaved(applicant, sessionId, false);
+        await().atMost(Duration.ofSeconds(10)).until(() ->
+                failedTranscriptSaveReplies() == failedReplies + 1 || dlqMessageCount() > 0);
+        scheduler.scan();
+
+        // then: 아직 기다리는 중이다
+        assertDlqEmpty();
+        assertAiQueueEmpty();
+        assertThat(sessionStatus(sessionId)).isEqualTo(TRANSCRIPT_SAVE_REQUESTED);
+
+        // when & then: 시간이 지나면 다시 요청한다
+        makeOverdue(sessionId);
+        scheduler.scan();
+        nextRequest(EventType.INTERVIEW_TRANSCRIPT_SAVE_REQUESTED, sessionId);
+        scheduler.scan();
+        assertAiQueueEmpty();
+        assertThat(sessionStatus(sessionId)).isEqualTo(TRANSCRIPT_SAVE_REQUESTED);
+
+        // when & then: 마지막 대기 시간도 지나면 실패로 끝난다
+        makeOverdue(sessionId);
+        scheduler.scan();
+        assertAiQueueEmpty();
+        assertThat(sessionStatus(sessionId)).isEqualTo(InterviewSessionStatus.FAILED);
+        assertThat(recoveryCount("retried")).isEqualTo(1);
+        assertThat(recoveryCount("failed")).isEqualTo(1);
+    }
+
+    /** 방금 결과를 제출해 스크립트 저장 회신을 기다리는 세션. 최초 요청 메시지는 큐에 남기지 않는다. */
+    private UUID saveSubmittedSession(Applicant applicant) throws Exception {
+        UUID sessionId = saveSession(applicant, newPosting(applicant), InterviewSessionStatus.FINISHED,
+                new InterviewTurnDTO("S_01_00", 1, "첫 질문", "첫 답변"));
+        flow.requestAnalysis(sessionId, applicant.getPublicId());
+        nextRequest(EventType.INTERVIEW_TRANSCRIPT_SAVE_REQUESTED, sessionId);
+        return sessionId;
+    }
+
+    /** 대기 시간이 지난 시점의 재요청. 실제로 기다리지 않도록 미래 시각을 넘긴다. */
+    private RecoveryResult recover(UUID sessionId, InterviewSessionStatus expected) {
+        List<Duration> waits = List.of(Duration.ofMinutes(10), Duration.ofMinutes(10));
+        return flow.recoverStalled(sessionId, expected, waits, LocalDateTime.now().plusMinutes(11));
+    }
+
+    /** 큐에 있는 최초 요청과 재요청의 data가 같은지 확인한다. */
+    private void assertRetriedWithSameData(UUID sessionId, InterviewSessionStatus status, EventType type) throws Exception {
+        JsonNode first = nextRequest(type, sessionId);
+        assertThat(recover(sessionId, status)).isEqualTo(RecoveryResult.RETRIED);
+        JsonNode retried = nextRequest(type, sessionId);
+        assertThat(retried.path("data")).isEqualTo(first.path("data"));
+        assertThat(retried.path("event_id")).isNotEqualTo(first.path("event_id"));
+    }
+
+    private void sendTranscriptSaved(Applicant applicant, UUID sessionId, boolean saved) {
+        sendResult(EventType.INTERVIEW_TRANSCRIPT_SAVED,
+                new InterviewTranscriptSavedData(applicant.getApplicantId(), sessionId, saved), UUID.randomUUID().toString());
+    }
+
+    private String nextEventType() throws Exception {
+        var message = rabbit.receive(rabbitProperties.aiQueue(), 10_000);
+        assertThat(message).isNotNull();
+        return objectMapper.readTree(message.getBody()).path("event_type").asText();
+    }
+
+    private void makeOverdue(UUID sessionId) {
+        jdbcTemplate.update("update interview_sessions set ai_last_requested_at = ? where interview_session_id = ?",
+                LocalDateTime.now().minusHours(2), sessionId);
+    }
+
+    private long failedTranscriptSaveReplies() {
+        var timer = meterRegistry.find("weiver.ai.roundtrip")
+                .tags("flow", "interview_transcript_save", "outcome", "failed").timer();
+        return timer == null ? 0 : timer.count();
+    }
+
+    private double recoveryCount(String result) {
+        return meterRegistry.get("weiver.interview.recovery")
+                .tags("flow", "interview_transcript_save", "result", result).counter().count();
     }
 
     private ResponseEntity<JsonNode> submit(Applicant applicant, UUID sessionId) {

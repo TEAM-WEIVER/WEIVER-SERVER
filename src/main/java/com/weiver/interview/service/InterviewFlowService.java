@@ -51,7 +51,9 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.CollectionUtils;
 
+import java.time.Duration;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -86,6 +88,9 @@ public class InterviewFlowService {
     private final ResumeService resumeService;
     private final ApplicantJobPostingService applicantJobPostingService;
     private final InterviewReadinessService interviewReadinessService;
+
+    /** {@link #recoverStalled} 결과. */
+    public enum RecoveryResult { SKIPPED, RETRIED, FAILED }
 
     /**
      * 선택한 지원 공고로 새 면접 세션을 만들고 첫 질문 생성 요청 이벤트를 발행한다.
@@ -259,6 +264,7 @@ public class InterviewFlowService {
     /**
      * AI 서버의 transcript 저장 완료를 반영하고 최종 리포트 생성 요청 이벤트를 발행한다.
      * 이미 처리했거나 실패로 끝난 세션의 늦은 회신은 로그만 남기고 상태를 바꾸지 않는다(#280).
+     * 저장하지 못했다는 회신도 상태를 바꾸지 않는다. 자동 재요청을 켰으면 {@link InterviewRecoveryScheduler}가 시간이 지난 뒤 다시 요청한다.
      */
     public void handleTranscriptSaved(InterviewTranscriptSavedData data) {
         validateTranscriptSaved(data);
@@ -278,7 +284,9 @@ public class InterviewFlowService {
         if (!Boolean.TRUE.equals(data.saved())) {
             aiRoundtripMetrics.record(
                     AiFlow.INTERVIEW_TRANSCRIPT_SAVE, AiOutcome.FAILED, session.getTranscriptSaveRequestedAt());
-            throw new NonRetryableEventException("interview transcript was not saved");
+            log.warn("[Interview] AI가 스크립트를 저장하지 못했습니다. sessionId={}, attempts={}",
+                    session.getInterviewSessionId(), session.requestAttempts());
+            return;
         }
         aiRoundtripMetrics.record(
                 AiFlow.INTERVIEW_TRANSCRIPT_SAVE, AiOutcome.COMPLETED, session.getTranscriptSaveRequestedAt());
@@ -334,6 +342,56 @@ public class InterviewFlowService {
         if (wasReportRequested) {
             aiRoundtripMetrics.record(AiFlow.INTERVIEW_REPORT, AiOutcome.COMPLETED, session.getReportRequestedAt());
         }
+    }
+
+    /**
+     * 시간이 지나도 AI 회신이 없는 세션에 같은 단계를 다시 요청한다. 정한 횟수를 다 썼으면 FAILED로 끝낸다(#280).
+     * 세션 행을 잠근 뒤 조건을 다시 확인하므로, 그 사이 회신이 왔거나 다른 서버가 먼저 재요청했으면 건너뛴다.
+     *
+     * @param expected 후보를 찾을 때의 상태
+     * @param waits    n번째 요청 뒤 기다릴 시간의 목록. 길이가 최초 요청을 포함한 최대 요청 횟수다
+     * @param now      호출자가 잠금 전에 읽은 시각
+     */
+    public RecoveryResult recoverStalled(
+            UUID interviewSessionId,
+            InterviewSessionStatus expected,
+            List<Duration> waits,
+            LocalDateTime now
+    ) {
+        InterviewSession session = getSessionForUpdate(interviewSessionId);
+        if (session.getSessionStatus() != expected
+                || session.getApplicant().isDeleted()
+                || !session.isAiRequestOverdue(waits, now)) {
+            return RecoveryResult.SKIPPED;
+        }
+        if (session.requestAttempts() >= waits.size() || !republish(session)) {
+            log.error("[Interview] AI 회신을 받지 못해 면접을 실패로 끝냅니다. sessionId={}, status={}, attempts={}",
+                    interviewSessionId, expected, session.requestAttempts());
+            session.updateStatus(InterviewSessionStatus.FAILED);
+            return RecoveryResult.FAILED;
+        }
+        session.markRerequested(now);
+        return RecoveryResult.RETRIED;
+    }
+
+    /** 현재 단계의 최초 요청과 같은 내용을 다시 발행한다. 공고나 분석이 없어 질문 요청을 만들 수 없으면 false다. */
+    private boolean republish(InterviewSession session) {
+        switch (session.getSessionStatus()) {
+            case WAITING_FOR_QUESTION -> {
+                ApplicantJobPosting posting = session.getJobPosting();
+                InterviewReadiness readiness = posting == null ? null : interviewReadinessService.evaluate(posting);
+                if (readiness == null || !readiness.available()) {
+                    return false;
+                }
+                List<InterviewTurnDTO> turns = session.getTranscript();
+                InterviewTurnDTO lastTurn = turns.isEmpty() ? null : turns.get(turns.size() - 1);
+                publishQuestionRequested(session, readiness, lastTurn, session.nextQuestionSequence());
+            }
+            case TRANSCRIPT_SAVE_REQUESTED -> publishTranscriptSaveRequested(session);
+            case REPORT_REQUESTED -> publishReportRequested(session);
+            default -> throw new IllegalStateException("AI를 기다리는 상태가 아닙니다: " + session.getSessionStatus());
+        }
+        return true;
     }
 
     /**
@@ -584,7 +642,7 @@ public class InterviewFlowService {
                 .orElseThrow(() -> new BusinessException(ErrorCode.INTERVIEW_SESSION_NOT_FOUND));
     }
 
-    /** AI 회신 처리용. 같은 세션의 다른 변경이 끝나기를 기다렸다가 그 결과를 읽어, 정상 회신이 버전 충돌로 DLQ에 가지 않게 한다. */
+    /** AI 회신 처리와 재요청용. 같은 세션의 다른 변경이 끝나기를 기다렸다가 그 결과를 읽어, 정상 회신이 버전 충돌로 DLQ에 가지 않게 한다. */
     private InterviewSession getSessionForUpdate(UUID interviewSessionId) {
         return interviewSessionRepository.findWithLockByInterviewSessionId(interviewSessionId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.INTERVIEW_SESSION_NOT_FOUND));

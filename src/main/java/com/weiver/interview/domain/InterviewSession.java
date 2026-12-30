@@ -10,6 +10,7 @@ import lombok.*;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -69,6 +70,13 @@ public class InterviewSession extends BaseTimeEntity {
     @Column(name = "report_requested_at")
     private LocalDateTime reportRequestedAt; // 리포트 생성 요청 시각
 
+    /** 현재 단계에서 AI에 요청한 횟수. 최초 요청이 1이다. #280 이전에 요청한 세션은 NULL이다(백필하지 않는다). */
+    @Column(name = "ai_request_attempts")
+    private Integer aiRequestAttempts;
+
+    @Column(name = "ai_last_requested_at")
+    private LocalDateTime aiLastRequestedAt; // 현재 단계의 마지막 요청 시각. 재요청하면 이 값만 바뀌고 위 최초 요청 시각은 남는다
+
     @Column(name = "video_url")
     private String videoUrl;
 
@@ -100,18 +108,47 @@ public class InterviewSession extends BaseTimeEntity {
     public void markQuestionRequested() {
         this.sessionStatus = InterviewSessionStatus.WAITING_FOR_QUESTION;
         this.questionRequestedAt = LocalDateTime.now();
+        startAiRequest(questionRequestedAt);
     }
 
     /** 스크립트 저장 요청을 발행하며 TRANSCRIPT_SAVE_REQUESTED로 바꾼다. */
     public void markTranscriptSaveRequested() {
         this.sessionStatus = InterviewSessionStatus.TRANSCRIPT_SAVE_REQUESTED;
         this.transcriptSaveRequestedAt = LocalDateTime.now();
+        startAiRequest(transcriptSaveRequestedAt);
     }
 
     /** 리포트 생성 요청을 발행하며 REPORT_REQUESTED로 바꾼다. */
     public void markReportRequested() {
         this.sessionStatus = InterviewSessionStatus.REPORT_REQUESTED;
         this.reportRequestedAt = LocalDateTime.now();
+        startAiRequest(reportRequestedAt);
+    }
+
+    private void startAiRequest(LocalDateTime requestedAt) {
+        this.aiRequestAttempts = 1;
+        this.aiLastRequestedAt = requestedAt;
+    }
+
+    /** 같은 단계를 AI에 다시 요청한다. 상태와 최초 요청 시각은 바꾸지 않는다. */
+    public void markRerequested(LocalDateTime requestedAt) {
+        this.aiRequestAttempts = requestAttempts() + 1;
+        this.aiLastRequestedAt = requestedAt;
+    }
+
+    /** 현재 단계의 요청 횟수. 기록이 없는 세션은 최초 요청만 한 것으로 본다. */
+    public int requestAttempts() {
+        return aiRequestAttempts == null ? 1 : aiRequestAttempts;
+    }
+
+    /**
+     * 마지막 요청 뒤 기다릴 시간이 지났는지. 요청 시각이 없는 세션은 이미 지난 것으로 본다.
+     *
+     * @param waits n번째 요청 뒤 기다릴 시간의 목록. 요청 횟수가 목록보다 크면 마지막 값을 쓴다
+     */
+    public boolean isAiRequestOverdue(List<Duration> waits, LocalDateTime now) {
+        Duration wait = waits.get(Math.min(requestAttempts(), waits.size()) - 1);
+        return aiLastRequestedAt == null || !aiLastRequestedAt.plus(wait).isAfter(now);
     }
 
     public List<InterviewTurnDTO> getTranscript() {

@@ -36,6 +36,7 @@ import com.weiver.interview.event.dto.InterviewReportCompletedData.CultureAxisDa
 import com.weiver.interview.event.dto.InterviewTranscriptSaveRequestedData;
 import com.weiver.interview.event.dto.InterviewTranscriptSavedData;
 import com.weiver.interview.repository.InterviewSessionRepository;
+import com.weiver.interview.service.InterviewFlowService.RecoveryResult;
 import com.weiver.interview.type.InterviewSessionStatus;
 import com.weiver.jobposting.domain.ApplicantJobPosting;
 import com.weiver.jobposting.service.ApplicantJobPostingService;
@@ -60,6 +61,7 @@ import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -116,6 +118,11 @@ class InterviewFlowServiceTest {
             "포트폴리오를 분석하지 못했습니다. 포트폴리오 파일을 확인한 뒤 분석을 다시 요청해 주세요.",
             PostingAnalysisGuidanceType.JOB_ROLE_UNRESOLVED,
             "지원 직군과 직무를 확인하지 못했습니다. 지원 서류를 보완한 뒤 분석을 다시 요청해 주세요.");
+
+    private static final LocalDateTime REQUESTED_AT = LocalDateTime.of(2026, 12, 25, 9, 0);
+    /** 최대 3번 요청한다. 세 번째 요청 뒤 12분이 지나면 실패로 끝낸다. */
+    private static final List<Duration> WAITS =
+            List.of(Duration.ofMinutes(3), Duration.ofMinutes(6), Duration.ofMinutes(12));
 
     @InjectMocks
     private InterviewFlowService interviewFlowService;
@@ -1659,7 +1666,7 @@ class InterviewFlowServiceTest {
     }
 
     @Test
-    @DisplayName("스크립트 저장 실패 결과(saved=false)는 interview_transcript_save/failed로 기록하고 기존처럼 재처리 불가 예외를 던진다")
+    @DisplayName("스크립트 저장 실패 결과(saved=false)는 interview_transcript_save/failed로 기록하고, 예외 없이 끝내 세션이 재요청을 기다리게 한다")
     void handleTranscriptSaved_RecordsFailedRoundtrip_WhenNotSaved() {
         // given
         Applicant applicant = applicant();
@@ -1670,14 +1677,19 @@ class InterviewFlowServiceTest {
                 .quarter("2026Q4")
                 .sessionStatus(InterviewSessionStatus.TRANSCRIPT_SAVE_REQUESTED)
                 .transcriptSaveRequestedAt(LocalDateTime.now().minusSeconds(40))
+                .aiRequestAttempts(2)
+                .aiLastRequestedAt(REQUESTED_AT)
                 .build();
         given(interviewSessionRepository.findWithLockByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
 
-        // when & then
-        assertThatThrownBy(() -> interviewFlowService.handleTranscriptSaved(
-                new InterviewTranscriptSavedData(1L, sessionId, false)))
-                .isInstanceOf(NonRetryableEventException.class)
-                .hasMessage("interview transcript was not saved");
+        // when
+        interviewFlowService.handleTranscriptSaved(new InterviewTranscriptSavedData(1L, sessionId, false));
+
+        // then
+        assertThat(session.getSessionStatus()).isEqualTo(InterviewSessionStatus.TRANSCRIPT_SAVE_REQUESTED);
+        assertThat(session.getAiRequestAttempts()).isEqualTo(2);
+        assertThat(session.getAiLastRequestedAt()).isEqualTo(REQUESTED_AT);
+        verifyNoInteractions(domainEventPublisher);
         assertThat(roundtripCount("interview_transcript_save", "failed")).isEqualTo(1);
         assertThat(roundtripCount("interview_transcript_save", "completed")).isZero();
     }
@@ -1758,6 +1770,154 @@ class InterviewFlowServiceTest {
         // then
         assertThat(session.getSessionStatus()).isEqualTo(InterviewSessionStatus.REPORT_REQUESTED);
         assertThat(meterRegistry.find("weiver.ai.roundtrip").timers()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("재요청한 첫 질문과 후속 질문의 내용은 최초 요청과 같고, 요청 횟수와 마지막 요청 시각만 바뀐다")
+    void recoverStalled_RepublishesSameQuestionPayload() {
+        // given
+        Applicant applicant = applicant();
+        given(applicantRepository.findByPublicId(APPLICANT_PUBLIC_ID)).willReturn(Optional.of(applicant));
+        givenReadyPosting(applicant, posting(applicant));
+        interviewFlowService.startInterview(APPLICANT_PUBLIC_ID, startRequest());
+        ArgumentCaptor<InterviewSession> sessionCaptor = ArgumentCaptor.forClass(InterviewSession.class);
+        verify(interviewSessionRepository).save(sessionCaptor.capture());
+        InterviewSession session = sessionCaptor.getValue();
+        UUID sessionId = session.getInterviewSessionId();
+        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        given(interviewSessionRepository.findWithLockByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        LocalDateTime later = LocalDateTime.now().plusHours(1);
+
+        // when
+        LocalDateTime firstRequestedAt = session.getQuestionRequestedAt();
+        assertThat(recover(session, later)).isEqualTo(RecoveryResult.RETRIED);
+        assertThat(session.getAiRequestAttempts()).isEqualTo(2);
+        assertThat(session.getAiLastRequestedAt()).isEqualTo(later);
+        assertThat(session.getQuestionRequestedAt()).isEqualTo(firstRequestedAt);
+        for (int sequence = 1; sequence <= 2; sequence++) {
+            String code = "S_0" + sequence + "_00";
+            interviewFlowService.handleQuestionGenerated(
+                    new InterviewQuestionGeneratedData(1L, sessionId, code, sequence, "질문 " + sequence));
+            interviewFlowService.submitAnswer(sessionId, APPLICANT_PUBLIC_ID,
+                    new InterviewAnswerSubmitRequest(code, sequence, "답변 " + sequence));
+            assertThat(recover(session, later)).isEqualTo(RecoveryResult.RETRIED);
+        }
+
+        // then
+        ArgumentCaptor<EventEnvelope<?>> eventCaptor = ArgumentCaptor.forClass(EventEnvelope.class);
+        verify(domainEventPublisher, times(6)).publishAfterCommit(eventCaptor.capture());
+        List<EventEnvelope<?>> events = eventCaptor.getAllValues();
+        for (int i = 0; i < events.size(); i += 2) {
+            assertThat(events.get(i + 1).eventType()).isEqualTo(EventType.INTERVIEW_QUESTION_REQUESTED);
+            assertThat(events.get(i + 1).data()).isEqualTo(events.get(i).data());
+            assertThat(events.get(i + 1).eventId()).isNotEqualTo(events.get(i).eventId());
+        }
+    }
+
+    @Test
+    @DisplayName("스크립트 저장과 리포트 단계도 최초 요청과 같은 내용을 다시 요청한다")
+    void recoverStalled_RepublishesTranscriptSaveAndReport() {
+        // given
+        Applicant applicant = applicant();
+        UUID sessionId = UUID.randomUUID();
+        InterviewSession session = session(sessionId, applicant, posting(applicant), InterviewSessionStatus.FINISHED,
+                List.of(new InterviewTurnDTO("S_01_00", 1, "기술 질문", "기술 답변"),
+                        new InterviewTurnDTO("C_01_00", 2, "컬처 질문", "컬처 답변")));
+        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        given(interviewSessionRepository.findWithLockByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        LocalDateTime later = LocalDateTime.now().plusHours(1);
+
+        // when
+        interviewFlowService.requestAnalysis(sessionId, APPLICANT_PUBLIC_ID);
+        assertThat(recover(session, later)).isEqualTo(RecoveryResult.RETRIED);
+        assertThat(session.getSessionStatus()).isEqualTo(InterviewSessionStatus.TRANSCRIPT_SAVE_REQUESTED);
+        interviewFlowService.handleTranscriptSaved(new InterviewTranscriptSavedData(1L, sessionId, true));
+        assertThat(session.getAiRequestAttempts()).isEqualTo(1);
+        assertThat(recover(session, later)).isEqualTo(RecoveryResult.RETRIED);
+        assertThat(session.getSessionStatus()).isEqualTo(InterviewSessionStatus.REPORT_REQUESTED);
+
+        // then
+        ArgumentCaptor<EventEnvelope<?>> eventCaptor = ArgumentCaptor.forClass(EventEnvelope.class);
+        verify(domainEventPublisher, times(4)).publishAfterCommit(eventCaptor.capture());
+        List<EventEnvelope<?>> events = eventCaptor.getAllValues();
+        assertThat(events).extracting(EventEnvelope::eventType).containsExactly(
+                EventType.INTERVIEW_TRANSCRIPT_SAVE_REQUESTED, EventType.INTERVIEW_TRANSCRIPT_SAVE_REQUESTED,
+                EventType.INTERVIEW_REPORT_REQUESTED, EventType.INTERVIEW_REPORT_REQUESTED);
+        assertThat(events.get(1).data()).isEqualTo(events.get(0).data());
+        assertThat(events.get(3).data()).isEqualTo(events.get(2).data());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = InterviewSessionStatus.class,
+            names = {"WAITING_FOR_QUESTION", "TRANSCRIPT_SAVE_REQUESTED", "REPORT_REQUESTED"})
+    @DisplayName("마지막 대기 시간까지 회신이 없으면 다시 요청하지 않고 FAILED로 끝낸다")
+    void recoverStalled_FailsAfterLastWait(InterviewSessionStatus status) {
+        // given
+        InterviewSession session = stalled(applicant(), null, status, 3);
+
+        // when & then
+        assertThat(recover(session, REQUESTED_AT.plusMinutes(12).minusNanos(1))).isEqualTo(RecoveryResult.SKIPPED);
+        assertThat(session.getSessionStatus()).isEqualTo(status);
+        assertThat(recover(session, REQUESTED_AT.plusMinutes(12))).isEqualTo(RecoveryResult.FAILED);
+        assertThat(session.getSessionStatus()).isEqualTo(InterviewSessionStatus.FAILED);
+        verifyNoInteractions(domainEventPublisher);
+    }
+
+    @ParameterizedTest(name = "[{index}] 공고 있음={0}")
+    @ValueSource(booleans = {true, false})
+    @DisplayName("공고가 없거나 인정된 분석이 없어 질문 요청을 만들 수 없는 세션은 횟수가 남아도 FAILED로 끝낸다")
+    void recoverStalled_FailsQuestionWithoutUsableAnalysis(boolean hasPosting) {
+        // given
+        Applicant applicant = applicant();
+        ApplicantJobPosting posting = hasPosting ? posting(applicant) : null;
+        InterviewSession session = stalled(applicant, posting, InterviewSessionStatus.WAITING_FOR_QUESTION, 1);
+        if (hasPosting) {
+            given(interviewReadinessService.evaluate(posting))
+                    .willReturn(blocked(PostingAnalysisGuidanceType.ANALYSIS_NOT_STARTED));
+        }
+
+        // when & then
+        assertThat(recover(session, REQUESTED_AT.plusMinutes(3))).isEqualTo(RecoveryResult.FAILED);
+        assertThat(session.getSessionStatus()).isEqualTo(InterviewSessionStatus.FAILED);
+        verifyNoInteractions(domainEventPublisher);
+    }
+
+    @Test
+    @DisplayName("상태가 바뀌었거나 아직 기다리는 중이거나 탈퇴한 지원자의 세션은 건너뛴다")
+    void recoverStalled_SkipsChangedOrNotDueOrWithdrawn() {
+        // given
+        InterviewSession changed = stalled(applicant(), null, InterviewSessionStatus.REPORT_REQUESTED, 1);
+        InterviewSession notDue = stalled(applicant(), null, InterviewSessionStatus.REPORT_REQUESTED, 2);
+        InterviewSession withdrawn = stalled(Applicant.builder().applicantId(2L).deleted(true).build(), null,
+                InterviewSessionStatus.REPORT_REQUESTED, 1);
+
+        // when & then
+        assertThat(interviewFlowService.recoverStalled(changed.getInterviewSessionId(),
+                InterviewSessionStatus.TRANSCRIPT_SAVE_REQUESTED, WAITS, REQUESTED_AT.plusHours(1)))
+                .isEqualTo(RecoveryResult.SKIPPED);
+        assertThat(recover(notDue, REQUESTED_AT.plusMinutes(5))).isEqualTo(RecoveryResult.SKIPPED);
+        assertThat(recover(withdrawn, REQUESTED_AT.plusHours(1))).isEqualTo(RecoveryResult.SKIPPED);
+        assertThat(List.of(changed, notDue, withdrawn)).allSatisfy(session -> {
+            assertThat(session.getSessionStatus()).isEqualTo(InterviewSessionStatus.REPORT_REQUESTED);
+            assertThat(session.getAiLastRequestedAt()).isEqualTo(REQUESTED_AT);
+        });
+        verifyNoInteractions(domainEventPublisher);
+    }
+
+    private RecoveryResult recover(InterviewSession session, LocalDateTime now) {
+        return interviewFlowService.recoverStalled(
+                session.getInterviewSessionId(), session.getSessionStatus(), WAITS, now);
+    }
+
+    /** REQUESTED_AT에 마지막으로 요청한 세션. 잠금 조회로 찾을 수 있다. */
+    private InterviewSession stalled(
+            Applicant applicant, ApplicantJobPosting posting, InterviewSessionStatus status, int attempts) {
+        InterviewSession session = InterviewSession.builder().applicant(applicant).jobPosting(posting)
+                .quarter("2026Q4").sessionStatus(status)
+                .aiRequestAttempts(attempts).aiLastRequestedAt(REQUESTED_AT).build();
+        given(interviewSessionRepository.findWithLockByInterviewSessionId(session.getInterviewSessionId()))
+                .willReturn(Optional.of(session));
+        return session;
     }
 
     private long roundtripCount(String flow, String outcome) {
