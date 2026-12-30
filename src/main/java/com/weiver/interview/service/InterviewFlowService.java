@@ -235,16 +235,15 @@ public class InterviewFlowService {
      * 제출한 뒤 실패한 면접은 다시 제출할 수 있으며 transcript 저장부터 다시 한다(#280).
      *
      * @throws BusinessException 면접이 종료되지 않았거나({@link ErrorCode#INTERVIEW_NOT_FINISHED}),
-     *                           이미 분석을 요청했거나 제출하기 전에 실패한 경우
-     *                           ({@link ErrorCode#INTERVIEW_ANALYSIS_ALREADY_REQUESTED})
+     *                           이미 분석을 요청했거나({@link ErrorCode#INTERVIEW_ANALYSIS_ALREADY_REQUESTED}),
+     *                           제출하기 전에 실패한 경우({@link ErrorCode#INTERVIEW_NOT_SUBMITTABLE})
      */
     public InterviewAnalysisSubmitResponse requestAnalysis(UUID interviewSessionId, String applicantPublicId) {
         InterviewSession session = getSessionForApplicant(interviewSessionId, applicantPublicId);
         InterviewSessionStatus status = session.getSessionStatus();
 
         if (status == InterviewSessionStatus.FAILED && session.getTranscriptSaveRequestedAt() == null) {
-            throw new BusinessException(ErrorCode.INTERVIEW_ANALYSIS_ALREADY_REQUESTED,
-                    "질문을 받지 못해 끝난 면접입니다. 새 면접을 시작해 주세요.");
+            throw new BusinessException(ErrorCode.INTERVIEW_NOT_SUBMITTABLE);
         }
         if (status != InterviewSessionStatus.FINISHED && status != InterviewSessionStatus.FAILED) {
             throw new BusinessException(isSubmitted(status)

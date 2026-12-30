@@ -958,12 +958,14 @@ class InterviewFlowServiceTest {
         verifyNoInteractions(domainEventPublisher);
     }
 
-    @Test
+    @ParameterizedTest(name = "[{index}] status={0}")
+    @EnumSource(value = InterviewSessionStatus.class,
+            names = {"TRANSCRIPT_SAVE_REQUESTED", "TRANSCRIPT_SAVED", "REPORT_REQUESTED", "REPORT_COMPLETED"})
     @DisplayName("이미 분석을 요청한 면접은 다시 요청할 수 없다")
-    void requestAnalysis_RejectsWhenAnalysisAlreadyRequested() {
+    void requestAnalysis_RejectsWhenAnalysisAlreadyRequested(InterviewSessionStatus status) {
         Applicant applicant = applicant();
         UUID sessionId = UUID.randomUUID();
-        InterviewSession session = session(sessionId, applicant, InterviewSessionStatus.TRANSCRIPT_SAVE_REQUESTED, List.of());
+        InterviewSession session = session(sessionId, applicant, status, List.of());
 
         given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
 
@@ -988,7 +990,7 @@ class InterviewFlowServiceTest {
                 .isInstanceOf(BusinessException.class)
                 .hasMessage("질문을 받지 못해 끝난 면접입니다. 새 면접을 시작해 주세요.")
                 .extracting("code")
-                .isEqualTo(ErrorCode.INTERVIEW_ANALYSIS_ALREADY_REQUESTED);
+                .isEqualTo(ErrorCode.INTERVIEW_NOT_SUBMITTABLE);
 
         assertThat(session.getSessionStatus()).isEqualTo(InterviewSessionStatus.FAILED);
         verifyNoInteractions(domainEventPublisher);
