@@ -468,6 +468,7 @@ class InterviewFlowServiceTest {
         InterviewSession session = sessionCaptor.getValue();
         UUID sessionId = session.getInterviewSessionId();
         given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        given(interviewSessionRepository.findWithLockByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
 
         // when
         for (int sequence = 1; sequence <= 2; sequence++) {
@@ -737,7 +738,7 @@ class InterviewFlowServiceTest {
         InterviewSession session = session(sessionId, applicant, InterviewSessionStatus.QUESTION_READY,
                 List.of(InterviewTurnDTO.questionOnly("S_01_00", 1, "첫 질문")));
 
-        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        given(interviewSessionRepository.findWithLockByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
 
         interviewFlowService.handleQuestionGenerated(new InterviewQuestionGeneratedData(
                 1L,
@@ -760,7 +761,7 @@ class InterviewFlowServiceTest {
         InterviewSession session = session(sessionId, applicant, InterviewSessionStatus.WAITING_FOR_QUESTION,
                 List.of(new InterviewTurnDTO("S_01_00", 1, "첫 질문", "첫 답변")));
 
-        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        given(interviewSessionRepository.findWithLockByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
 
         interviewFlowService.handleQuestionGenerated(new InterviewQuestionGeneratedData(
                 1L,
@@ -799,7 +800,7 @@ class InterviewFlowServiceTest {
                         new InterviewTurnDTO("C_01_00", 2, "컬처 질문", "컬처 답변")
                 ));
 
-        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        given(interviewSessionRepository.findWithLockByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
 
         interviewFlowService.handleQuestionGenerated(new InterviewQuestionGeneratedData(
                 1L,
@@ -938,7 +939,7 @@ class InterviewFlowServiceTest {
         UUID sessionId = UUID.randomUUID();
         InterviewSession session = session(sessionId, applicant, InterviewSessionStatus.TRANSCRIPT_SAVE_REQUESTED, List.of());
 
-        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        given(interviewSessionRepository.findWithLockByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
 
         interviewFlowService.handleTranscriptSaved(new InterviewTranscriptSavedData(1L, sessionId, true));
 
@@ -963,7 +964,7 @@ class InterviewFlowServiceTest {
         UUID sessionId = UUID.randomUUID();
         InterviewSession session = session(sessionId, applicant, posting(applicant),
                 InterviewSessionStatus.TRANSCRIPT_SAVE_REQUESTED, List.of());
-        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        given(interviewSessionRepository.findWithLockByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
 
         // when
         interviewFlowService.handleTranscriptSaved(new InterviewTranscriptSavedData(1L, sessionId, true));
@@ -983,7 +984,7 @@ class InterviewFlowServiceTest {
         UUID sessionId = UUID.randomUUID();
         InterviewSession session = session(sessionId, applicant, InterviewSessionStatus.QUESTION_READY, List.of());
 
-        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        given(interviewSessionRepository.findWithLockByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
 
         assertThatThrownBy(() -> interviewFlowService.handleTranscriptSaved(
                 new InterviewTranscriptSavedData(1L, sessionId, true)
@@ -1002,7 +1003,7 @@ class InterviewFlowServiceTest {
         InterviewSession session = session(sessionId, applicant, InterviewSessionStatus.REPORT_REQUESTED, List.of());
         Map<String, Object> evaluation = validEvaluation();
 
-        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        given(interviewSessionRepository.findWithLockByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
         given(applicantRepository.findWithLockByApplicantId(1L)).willReturn(Optional.of(applicant));
         given(detailAnalysisReportRepository.findByInterviewSession_InterviewSessionId(sessionId)).willReturn(Optional.empty());
         given(technicalSkillReportRepository.findByApplicant_ApplicantId(1L)).willReturn(Optional.empty());
@@ -1073,7 +1074,7 @@ class InterviewFlowServiceTest {
         Map<String, Object> evaluation = validEvaluation();
         evaluation.put("evaluation_version", "updated-version");
 
-        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        given(interviewSessionRepository.findWithLockByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
         given(applicantRepository.findWithLockByApplicantId(1L)).willReturn(Optional.of(applicant));
         given(detailAnalysisReportRepository.findByInterviewSession_InterviewSessionId(sessionId)).willReturn(Optional.of(existing));
         given(technicalSkillReportRepository.findByApplicant_ApplicantId(1L)).willReturn(Optional.of(technicalSkillReport));
@@ -1182,7 +1183,7 @@ class InterviewFlowServiceTest {
     private UUID givenReportRequestedWithoutTechnicalReport(Applicant applicant) {
         UUID sessionId = UUID.randomUUID();
         InterviewSession session = session(sessionId, applicant, InterviewSessionStatus.REPORT_REQUESTED, List.of());
-        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        given(interviewSessionRepository.findWithLockByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
         given(applicantRepository.findWithLockByApplicantId(1L)).willReturn(Optional.of(applicant));
         given(detailAnalysisReportRepository.findByInterviewSession_InterviewSessionId(sessionId)).willReturn(Optional.empty());
         given(technicalSkillReportRepository.findByApplicant_ApplicantId(1L)).willReturn(Optional.empty());
@@ -1197,7 +1198,7 @@ class InterviewFlowServiceTest {
         UUID sessionId = UUID.randomUUID();
         InterviewSession session = session(sessionId, applicant, InterviewSessionStatus.REPORT_REQUESTED, List.of());
 
-        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        given(interviewSessionRepository.findWithLockByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
         given(applicantRepository.findWithLockByApplicantId(1L)).willReturn(Optional.of(applicant));
         given(detailAnalysisReportRepository.findByInterviewSession_InterviewSessionId(sessionId)).willReturn(Optional.empty());
         given(technicalSkillReportRepository.findByApplicant_ApplicantId(1L)).willReturn(Optional.empty());
@@ -1231,7 +1232,7 @@ class InterviewFlowServiceTest {
         UUID sessionId = UUID.randomUUID();
         InterviewSession session = session(sessionId, applicant, InterviewSessionStatus.TRANSCRIPT_SAVE_REQUESTED, List.of());
 
-        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        given(interviewSessionRepository.findWithLockByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
 
         assertThatThrownBy(() -> interviewFlowService.handleReportCompleted(reportCompleted(
                 sessionId,
@@ -1251,8 +1252,8 @@ class InterviewFlowServiceTest {
         UUID missing = UUID.randomUUID();
         UUID foreign = UUID.randomUUID();
         Applicant other = Applicant.builder().applicantId(2L).publicId("other-public-id").build();
-        given(interviewSessionRepository.findByInterviewSessionId(missing)).willReturn(Optional.empty());
-        given(interviewSessionRepository.findByInterviewSessionId(foreign)).willReturn(Optional.of(
+        given(interviewSessionRepository.findWithLockByInterviewSessionId(missing)).willReturn(Optional.empty());
+        given(interviewSessionRepository.findWithLockByInterviewSessionId(foreign)).willReturn(Optional.of(
                 session(foreign, other, InterviewSessionStatus.REPORT_REQUESTED, List.of())));
 
         // when & then
@@ -1342,7 +1343,7 @@ class InterviewFlowServiceTest {
         Map<String, Object> evaluation = validEvaluation();
         evaluation.remove("evaluation_version");
         criteriaOf(evaluation).put("logic", Map.of("score", 4.0));
-        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        given(interviewSessionRepository.findWithLockByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
         given(applicantRepository.findWithLockByApplicantId(1L)).willReturn(Optional.of(applicant));
         given(detailAnalysisReportRepository.findByInterviewSession_InterviewSessionId(sessionId)).willReturn(Optional.empty());
         given(technicalSkillReportRepository.findByApplicant_ApplicantId(1L)).willReturn(Optional.empty());
@@ -1427,7 +1428,7 @@ class InterviewFlowServiceTest {
                 .transcript(List.of(new InterviewTurnDTO("S_01_00", 1, "첫 질문", "첫 답변")))
                 .questionRequestedAt(LocalDateTime.now().minusSeconds(20))
                 .build();
-        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        given(interviewSessionRepository.findWithLockByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
 
         // when
         interviewFlowService.handleQuestionGenerated(new InterviewQuestionGeneratedData(
@@ -1452,7 +1453,7 @@ class InterviewFlowServiceTest {
                 .transcript(List.of(InterviewTurnDTO.questionOnly("S_01_00", 1, "첫 질문")))
                 .questionRequestedAt(LocalDateTime.now().minusSeconds(20))
                 .build();
-        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        given(interviewSessionRepository.findWithLockByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
 
         // when
         interviewFlowService.handleQuestionGenerated(new InterviewQuestionGeneratedData(
@@ -1470,7 +1471,7 @@ class InterviewFlowServiceTest {
         UUID sessionId = UUID.randomUUID();
         InterviewSession session = session(sessionId, applicant, InterviewSessionStatus.WAITING_FOR_QUESTION,
                 List.of(new InterviewTurnDTO("S_01_00", 1, "첫 질문", "첫 답변")));
-        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        given(interviewSessionRepository.findWithLockByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
 
         // when
         interviewFlowService.handleQuestionGenerated(new InterviewQuestionGeneratedData(
@@ -1494,7 +1495,7 @@ class InterviewFlowServiceTest {
                 .sessionStatus(InterviewSessionStatus.TRANSCRIPT_SAVE_REQUESTED)
                 .transcriptSaveRequestedAt(LocalDateTime.now().minusSeconds(40))
                 .build();
-        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        given(interviewSessionRepository.findWithLockByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
 
         // when
         interviewFlowService.handleTranscriptSaved(new InterviewTranscriptSavedData(1L, sessionId, true));
@@ -1518,7 +1519,7 @@ class InterviewFlowServiceTest {
                 .sessionStatus(InterviewSessionStatus.TRANSCRIPT_SAVE_REQUESTED)
                 .transcriptSaveRequestedAt(LocalDateTime.now().minusSeconds(40))
                 .build();
-        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        given(interviewSessionRepository.findWithLockByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
 
         // when & then
         assertThatThrownBy(() -> interviewFlowService.handleTranscriptSaved(
@@ -1542,7 +1543,7 @@ class InterviewFlowServiceTest {
                 .sessionStatus(InterviewSessionStatus.REPORT_REQUESTED)
                 .reportRequestedAt(LocalDateTime.now().minusSeconds(60))
                 .build();
-        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        given(interviewSessionRepository.findWithLockByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
         given(applicantRepository.findWithLockByApplicantId(1L)).willReturn(Optional.of(applicant));
         given(detailAnalysisReportRepository.findByInterviewSession_InterviewSessionId(sessionId)).willReturn(Optional.empty());
         given(technicalSkillReportRepository.findByApplicant_ApplicantId(1L)).willReturn(Optional.empty());
@@ -1570,7 +1571,7 @@ class InterviewFlowServiceTest {
                 .sessionStatus(InterviewSessionStatus.REPORT_COMPLETED)
                 .reportRequestedAt(LocalDateTime.now().minusSeconds(60))
                 .build();
-        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        given(interviewSessionRepository.findWithLockByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
         given(applicantRepository.findWithLockByApplicantId(1L)).willReturn(Optional.of(applicant));
         given(detailAnalysisReportRepository.findByInterviewSession_InterviewSessionId(sessionId)).willReturn(Optional.empty());
         given(technicalSkillReportRepository.findByApplicant_ApplicantId(1L)).willReturn(Optional.empty());
@@ -1597,7 +1598,7 @@ class InterviewFlowServiceTest {
                 .sessionStatus(InterviewSessionStatus.REPORT_REQUESTED)
                 .transcriptSaveRequestedAt(LocalDateTime.now().minusSeconds(40))
                 .build();
-        given(interviewSessionRepository.findByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
+        given(interviewSessionRepository.findWithLockByInterviewSessionId(sessionId)).willReturn(Optional.of(session));
 
         // when
         interviewFlowService.handleTranscriptSaved(new InterviewTranscriptSavedData(1L, sessionId, true));

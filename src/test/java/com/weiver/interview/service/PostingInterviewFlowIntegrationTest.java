@@ -87,6 +87,7 @@ import com.weiver.global.speech.service.SpeechTranscriber;
 import com.weiver.interview.controller.InterviewController;
 import com.weiver.interview.controller.PostingInterviewController;
 import com.weiver.interview.domain.InterviewSession;
+import com.weiver.interview.dto.request.InterviewAnswerSubmitRequest;
 import com.weiver.interview.dto.request.InterviewStartRequest;
 import com.weiver.interview.dto.response.InterviewSessionDetailResponseDTO;
 import com.weiver.interview.dto.response.InterviewSessionSummaryResponseDTO;
@@ -1245,6 +1246,89 @@ class PostingInterviewFlowIntegrationTest {
         assertThat(sessionStatus(reporting)).isEqualTo(InterviewSessionStatus.REPORT_COMPLETED);
     }
 
+    @Test
+    @DisplayName("#280: 답변 재전송이 커밋되는 사이에 도착한 질문 회신은 기다렸다가 반영되고 DLQ로 가지 않는다")
+    void questionReply_WaitsForConcurrentAnswerAndDoesNotGoToDlq() throws Exception {
+        // given
+        Applicant applicant = newApplicant();
+        String posting = newPosting(applicant);
+        succeedAnalysis(applicant, posting, "DEVELOPER", "BACKEND");
+        UUID sessionId = saveSession(applicant, posting, InterviewSessionStatus.WAITING_FOR_QUESTION,
+                new InterviewTurnDTO("S_01_00", 1, "첫 질문", "첫 답변"));
+
+        // when: 재전송한 답변을 DB에 쓰고 커밋하기 전에 다음 질문 회신이 실제 큐로 도착한다.
+        inTransaction(() -> {
+            flow.submitAnswer(sessionId, applicant.getPublicId(),
+                    new InterviewAnswerSubmitRequest("S_01_00", 1, "고친 답변"));
+            sessionRepository.flush();
+            sendResult(EventType.INTERVIEW_QUESTION_GENERATED, new InterviewQuestionGeneratedData(
+                    applicant.getApplicantId(), sessionId, "S_02_00", 2, "둘째 질문"), UUID.randomUUID().toString());
+            awaitBlockedByCurrentTransaction();
+        });
+
+        // then
+        awaitStatusOrDeadLettered(sessionId, InterviewSessionStatus.QUESTION_READY);
+        assertDlqEmpty();
+        InterviewSession session = sessionRepository.findByInterviewSessionId(sessionId).orElseThrow();
+        assertThat(session.getSessionStatus()).isEqualTo(InterviewSessionStatus.QUESTION_READY);
+        assertThat(session.getTranscript()).containsExactly(
+                new InterviewTurnDTO("S_01_00", 1, "첫 질문", "고친 답변"),
+                InterviewTurnDTO.questionOnly("S_02_00", 2, "둘째 질문"));
+    }
+
+    @Test
+    @DisplayName("#280: 세션 변경이 커밋되는 사이에 도착한 스크립트 저장 회신은 기다렸다가 반영되고 DLQ로 가지 않는다")
+    void transcriptSavedReply_WaitsForConcurrentUpdateAndDoesNotGoToDlq() throws Exception {
+        // given
+        Applicant applicant = newApplicant();
+        UUID sessionId = saveSession(applicant, newPosting(applicant), InterviewSessionStatus.TRANSCRIPT_SAVE_REQUESTED,
+                new InterviewTurnDTO("S_01_00", 1, "첫 질문", "첫 답변"));
+
+        // when
+        inTransaction(() -> {
+            updateSessionVersion(sessionId);
+            sendResult(EventType.INTERVIEW_TRANSCRIPT_SAVED,
+                    new InterviewTranscriptSavedData(applicant.getApplicantId(), sessionId, true),
+                    UUID.randomUUID().toString());
+            awaitBlockedByCurrentTransaction();
+        });
+
+        // then
+        awaitStatusOrDeadLettered(sessionId, InterviewSessionStatus.REPORT_REQUESTED);
+        assertDlqEmpty();
+        assertThat(sessionStatus(sessionId)).isEqualTo(InterviewSessionStatus.REPORT_REQUESTED);
+        nextRequest(EventType.INTERVIEW_REPORT_REQUESTED, sessionId);
+        assertAiQueueEmpty();
+    }
+
+    @Test
+    @DisplayName("#280: 세션 변경이 커밋되는 사이에 도착한 리포트 회신은 기다렸다가 반영되고 DLQ로 가지 않는다")
+    void reportReply_WaitsForConcurrentUpdateAndDoesNotGoToDlq() throws Exception {
+        // given
+        Applicant applicant = newApplicant();
+        UUID sessionId = saveReportRequestedSession(applicant, newPosting(applicant));
+
+        // when
+        inTransaction(() -> {
+            updateSessionVersion(sessionId);
+            rabbit.convertAndSend(rabbitProperties.domainExchange(),
+                    EventRoutingKeys.from(EventType.INTERVIEW_REPORT_COMPLETED), reportResult(applicant, sessionId, 4, "Spring"));
+            awaitBlockedByCurrentTransaction();
+        });
+
+        // then
+        awaitReportCompletedOrDeadLettered(sessionId);
+        assertDlqEmpty();
+        assertThat(sessionStatus(sessionId)).isEqualTo(InterviewSessionStatus.REPORT_COMPLETED);
+        assertThat(logicScore(sessionId, applicant.getPublicId())).isEqualTo(4);
+    }
+
+    /** 현재 트랜잭션에서 세션 행을 바꿔, 커밋 전까지 다른 변경이 진행 중인 상태를 만든다. */
+    private void updateSessionVersion(UUID sessionId) {
+        assertThat(jdbcTemplate.update(
+                "update interview_sessions set version = version + 1 where interview_session_id = ?", sessionId)).isEqualTo(1);
+    }
+
     private UUID saveReportRequestedSession(Applicant applicant, String posting) {
         return sessionRepository.save(InterviewSession.builder().applicant(applicant).jobPosting(posting(posting))
                 .quarter("2026Q2").sessionStatus(InterviewSessionStatus.REPORT_REQUESTED).build()).getInterviewSessionId();
@@ -1271,8 +1355,12 @@ class PostingInterviewFlowIntegrationTest {
     }
 
     private void awaitReportCompletedOrDeadLettered(UUID sessionId) {
+        awaitStatusOrDeadLettered(sessionId, InterviewSessionStatus.REPORT_COMPLETED);
+    }
+
+    private void awaitStatusOrDeadLettered(UUID sessionId, InterviewSessionStatus status) {
         await().atMost(Duration.ofSeconds(10)).until(() ->
-                sessionStatus(sessionId) == InterviewSessionStatus.REPORT_COMPLETED || dlqMessageCount() > 0);
+                sessionStatus(sessionId) == status || dlqMessageCount() > 0);
     }
 
     private InterviewSessionStatus sessionStatus(UUID sessionId) {
