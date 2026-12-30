@@ -49,8 +49,9 @@ public class InterviewController {
                     + "AI 서버에 면접 스크립트 저장을 요청하고, 저장이 끝나면 서버가 이어서 리포트 생성을 요청한다.\n\n"
                     + "- 면접이 종료(FINISHED)된 세션만 요청할 수 있다(그 전이면 `INTERVIEW_NOT_FINISHED`).\n"
                     + "- 제출한 뒤 실패(FAILED)한 면접은 다시 제출할 수 있다. 스크립트 저장부터 다시 한다.\n"
-                    + "- 이미 요청했거나, 질문을 받지 못해 제출하기 전에 실패한 면접이면 "
-                    + "`INTERVIEW_ANALYSIS_ALREADY_REQUESTED`로 거절된다.\n"
+                    + "- 이미 요청한 면접이면 `INTERVIEW_ANALYSIS_ALREADY_REQUESTED`로 거절된다.\n"
+                    + "- 질문을 받지 못해 제출하기 전에 실패한 면접이면 `INTERVIEW_NOT_SUBMITTABLE`로 거절된다. "
+                    + "새 면접을 시작해야 한다.\n"
                     + "- 제출할 세션은 공고별 목록(`GET /api/job-postings/{postingPublicId}/interviews`)의 "
                     + "`status`가 `FINISHED`이거나 제출한 뒤 `FAILED`가 된 세션이다."
     )

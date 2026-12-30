@@ -1374,10 +1374,27 @@ class PostingInterviewFlowIntegrationTest {
 
         // then
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
-        assertThat(response.getBody().path("errorCode").asText()).isEqualTo("INTERVIEW_ANALYSIS_ALREADY_REQUESTED");
+        assertThat(response.getBody().path("errorCode").asText()).isEqualTo("INTERVIEW_NOT_SUBMITTABLE");
         assertThat(response.getBody().path("message").asText())
                 .isEqualTo("질문을 받지 못해 끝난 면접입니다. 새 면접을 시작해 주세요.");
         assertThat(sessionStatus(sessionId)).isEqualTo(InterviewSessionStatus.FAILED);
+        assertAiQueueEmpty();
+    }
+
+    @Test
+    @DisplayName("#280: 이미 제출한 면접을 다시 제출하면 HTTP 409로 거절하고 아무것도 요청하지 않는다")
+    void resubmission_RejectsAlreadySubmittedSession() throws Exception {
+        // given
+        Applicant applicant = newApplicant();
+        UUID sessionId = saveSubmittedSession(applicant);
+
+        // when
+        ResponseEntity<JsonNode> response = submit(applicant, sessionId);
+
+        // then
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(response.getBody().path("errorCode").asText()).isEqualTo("INTERVIEW_ANALYSIS_ALREADY_REQUESTED");
+        assertThat(sessionStatus(sessionId)).isEqualTo(TRANSCRIPT_SAVE_REQUESTED);
         assertAiQueueEmpty();
     }
 
