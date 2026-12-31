@@ -95,7 +95,7 @@ public class PostingAnalysisReconciliationService {
     public enum ReconciliationOutcome {
         /** AI에 저장된 기존 성공 결과를 재분석 없이 반영해 최초 성공으로 확정했다. */
         REUSED_AI_SUCCESS,
-        /** AI가 성공 결과를 회신했으나 서버 수락 기준(PDF·직군/직무) 미충족으로 실패 처리했다. */
+        /** AI가 성공 결과를 회신했으나 서버 수락 기준(공고 내용·PDF·직군/직무) 미충족으로 실패 처리했다. */
         REJECTED_AI_SUCCESS_AS_FAILED,
         /** AI에서 여전히 처리 중이어서 REQUESTED 상태와 잠금을 유지한다. */
         STILL_IN_PROGRESS,
@@ -344,13 +344,20 @@ public class PostingAnalysisReconciliationService {
                         ReconciliationOutcome.LOOKUP_FAILED_DEFERRED, attempt.getEventId(), Stage.JD,
                         "INVALID_JD_RECONCILED_PAYLOAD");
             }
-            boolean applied = jdAnalysisService.applyLocked(lockedPosting, attempt.getEventId(), jdData, now);
-            return applied
-                    ? new ReconciliationResult(
-                            ReconciliationOutcome.REUSED_AI_SUCCESS, attempt.getEventId(), Stage.JD,
-                            jdData.jdStatus().name())
-                    : new ReconciliationResult(
-                            ReconciliationOutcome.ALREADY_RESOLVED, attempt.getEventId(), Stage.JD, "IGNORED_ON_APPLY");
+            ApplyOutcome applyOutcome =
+                    jdAnalysisService.applyLocked(lockedPosting, attempt.getEventId(), jdData, now);
+            return switch (applyOutcome) {
+                case SUCCEEDED -> new ReconciliationResult(
+                        ReconciliationOutcome.REUSED_AI_SUCCESS, attempt.getEventId(), Stage.JD,
+                        jdData.jdStatus().name());
+                case REJECTED_AS_FAILED -> new ReconciliationResult(
+                        ReconciliationOutcome.REJECTED_AI_SUCCESS_AS_FAILED, attempt.getEventId(), Stage.JD,
+                        "RESULT_ACCEPTANCE_REJECTED");
+                case FAILED -> new ReconciliationResult(
+                        ReconciliationOutcome.CONFIRMED_FAILED, attempt.getEventId(), Stage.JD, "FAILED");
+                case IGNORED -> new ReconciliationResult(
+                        ReconciliationOutcome.ALREADY_RESOLVED, attempt.getEventId(), Stage.JD, "IGNORED_ON_APPLY");
+            };
         }
         PostingDocumentAnalysisCompletedData docData = response.documentResult();
         if (!isValidDocumentSuccess(lockedPosting, attempt, docData)) {
@@ -384,8 +391,9 @@ public class PostingAnalysisReconciliationService {
                         ReconciliationOutcome.LOOKUP_FAILED_DEFERRED, attempt.getEventId(), Stage.JD,
                         "INVALID_JD_FAILURE_PAYLOAD");
             }
-            boolean applied = jdAnalysisService.applyLocked(lockedPosting, attempt.getEventId(), jdData, now);
-            return applied
+            ApplyOutcome applyOutcome =
+                    jdAnalysisService.applyLocked(lockedPosting, attempt.getEventId(), jdData, now);
+            return applyOutcome == ApplyOutcome.FAILED
                     ? new ReconciliationResult(
                             ReconciliationOutcome.CONFIRMED_FAILED, attempt.getEventId(), Stage.JD,
                             jdData.error().code())

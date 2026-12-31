@@ -112,6 +112,8 @@ class InterviewFlowServiceTest {
             "공고 분석이 진행 중입니다. 분석이 끝난 뒤 면접을 진행해 주세요.",
             PostingAnalysisGuidanceType.JD_ANALYSIS_FAILED,
             "공고 내용 분석에 실패했습니다. 분석을 다시 요청해 주세요.",
+            PostingAnalysisGuidanceType.JD_CONTENT_INSUFFICIENT,
+            "공고 내용이 부족합니다. 자격요건과 주요업무를 보완한 뒤 분석을 다시 요청해 주세요.",
             PostingAnalysisGuidanceType.DOCUMENT_ANALYSIS_FAILED,
             "지원 서류 분석에 실패했습니다. 분석을 다시 요청해 주세요.",
             PostingAnalysisGuidanceType.PORTFOLIO_NOT_ANALYZED,
@@ -248,7 +250,7 @@ class InterviewFlowServiceTest {
     }
 
     @Test
-    @DisplayName("거절 안내는 사유 6종을 모두 구분한다")
+    @DisplayName("거절 안내는 사유 7종을 모두 구분한다")
     void rejectionMessages_AreDistinctForEveryGuidance() {
         assertThat(REJECTION_MESSAGES).containsOnlyKeys(PostingAnalysisGuidanceType.values());
         assertThat(REJECTION_MESSAGES.values()).doesNotHaveDuplicates();

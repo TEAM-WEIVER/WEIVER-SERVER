@@ -84,7 +84,7 @@ public class PostingAnalysisAttemptService {
         return attempts.findAcceptedEventId(postingId, stage.name());
     }
 
-    /** 최초 성공으로 인정된 JD 분석 요약(서류 분석 재사용·참조용). INSUFFICIENT도 JD 성공이다. */
+    /** 최초 성공으로 인정된 JD 분석 요약(서류 분석 재사용·참조용). */
     @Transactional(readOnly = true)
     public Optional<AcceptedJdSummary> acceptedJd(Long postingId) {
         return findAcceptedJd(postingId)

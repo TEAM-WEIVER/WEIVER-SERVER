@@ -203,12 +203,12 @@ class PostingAnalysisAttemptServiceTest {
     }
 
     @Test
-    @DisplayName("JD INSUFFICIENT 성공 후 서류 실패 시 공고는 잠기고 서류만 보완·재시도하며 기존 JD를 재사용한다")
-    void eligibility_JdInsufficientSuccessAndDocumentFailed() {
+    @DisplayName("JD 성공 후 서류 실패 시 공고는 잠기고 서류만 보완·재시도하며 기존 JD를 재사용한다")
+    void eligibility_JdSuccessAndDocumentFailed() {
         // given
         PostingJdAnalysis jd = new PostingJdAnalysis(posting, 1, "jd-1", BASE);
         PostingAnalysisAttempt jdAttempt = PostingAnalysisAttempt.first(jd, null, BASE.plusMinutes(5));
-        jd.succeed(JdStatus.INSUFFICIENT, null, BASE.plusSeconds(10));
+        jd.succeed(JdStatus.OK, null, BASE.plusSeconds(10));
         jdAttempt.finishJd(true);
 
         PostingDocumentSubmission submission = PostingDocumentSubmission.submit(
@@ -233,7 +233,7 @@ class PostingAnalysisAttemptServiceTest {
         assertThat(eligibility.targetStage()).isEqualTo(Stage.DOCUMENT);
         assertThat(eligibility.reusesAcceptedJd()).isTrue();
         assertThat(eligibility.acceptedJd().eventId()).isEqualTo("jd-1");
-        assertThat(eligibility.acceptedJd().jdStatus()).isEqualTo(JdStatus.INSUFFICIENT);
+        assertThat(eligibility.acceptedJd().jdStatus()).isEqualTo(JdStatus.OK);
         assertThat(eligibility.postingLocked()).isTrue();
         assertThat(eligibility.documentLocked()).isFalse();
         assertThat(eligibility.lastFailureCause()).isEqualTo(PostingAnalysisFailureCause.RESULT_REJECTED);

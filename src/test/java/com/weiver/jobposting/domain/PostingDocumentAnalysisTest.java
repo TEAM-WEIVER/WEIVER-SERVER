@@ -139,7 +139,7 @@ class PostingDocumentAnalysisTest {
 
     private PostingJdAnalysis succeededJd(ApplicantJobPosting posting, int jdVersion) {
         PostingJdAnalysis jd = new PostingJdAnalysis(posting, jdVersion, "jd-event-" + jdVersion, NOW);
-        jd.succeed(PostingJdAnalysis.JdStatus.INSUFFICIENT, null);
+        jd.succeed(PostingJdAnalysis.JdStatus.OK, null);
         return jd;
     }
 

@@ -74,8 +74,7 @@ public class InterviewReadinessService {
                         PostingAnalysisGuidanceType.ANALYSIS_NOT_STARTED);
             }
             return latestJd.getStatus() == PostingJdAnalysis.Status.FAILED
-                    ? blocked(postingPublicId, PostingAnalysisProgressStatus.JD_FAILED,
-                            PostingAnalysisGuidanceType.JD_ANALYSIS_FAILED)
+                    ? blocked(postingPublicId, PostingAnalysisProgressStatus.JD_FAILED, jdFailureGuidance(latestJd))
                     : blocked(postingPublicId, PostingAnalysisProgressStatus.JD_ANALYZING,
                             PostingAnalysisGuidanceType.ANALYSIS_IN_PROGRESS);
         }
@@ -121,6 +120,14 @@ public class InterviewReadinessService {
         boolean retryable = status == PostingAnalysisProgressStatus.JD_FAILED
                 || status == PostingAnalysisProgressStatus.DOCUMENT_FAILED;
         return new InterviewReadiness(postingPublicId, false, guidance, status, retryable, null, null, null);
+    }
+
+    /** 공고 내용이 부족해 서버가 거절한 행이면 그 사유를, 그 밖의 실패면 일반 실패 안내를 쓴다. */
+    private static PostingAnalysisGuidanceType jdFailureGuidance(PostingJdAnalysis latest) {
+        return latest.isRejectedOnAcceptance()
+                && PostingAnalysisGuidanceType.JD_CONTENT_INSUFFICIENT.name().equals(latest.getErrorCode())
+                ? PostingAnalysisGuidanceType.JD_CONTENT_INSUFFICIENT
+                : PostingAnalysisGuidanceType.JD_ANALYSIS_FAILED;
     }
 
     /**

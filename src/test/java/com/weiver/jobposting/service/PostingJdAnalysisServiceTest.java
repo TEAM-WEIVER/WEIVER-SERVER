@@ -1,5 +1,9 @@
 package com.weiver.jobposting.service;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -19,6 +23,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import org.slf4j.LoggerFactory;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.OffsetDateTime;
@@ -77,10 +82,48 @@ class PostingJdAnalysisServiceTest {
         assertThat(row.getStatus()).isEqualTo(PostingJdAnalysis.Status.REQUESTED);
         handler.handle(success("p", 2, "current"));
         assertThat(row.getStatus()).isEqualTo(PostingJdAnalysis.Status.SUCCEEDED);
-        assertThat(row.getJdStatus()).isEqualTo(PostingJdAnalysis.JdStatus.INSUFFICIENT);
+        assertThat(row.getJdStatus()).isEqualTo(PostingJdAnalysis.JdStatus.OK);
         var finished = row.getFinishedAt();
         handler.handle(success("p", 2, "current"));
         assertThat(row.getFinishedAt()).isEqualTo(finished);
+    }
+
+    @Test
+    @DisplayName("INSUFFICIENT 성공 회신은 실패로 거절해 서류 분석을 잇지 않고, 공고 본문 없이 사유를 경고로 남긴다")
+    void rejectsInsufficientSuccess() throws Exception {
+        var detailed = ApplicantJobPosting.builder().jobPostingId(10L).publicId("p").jdVersion(2)
+                .description("비공개 공고 본문").build();
+        var row = new PostingJdAnalysis(detailed, 2, "current", OffsetDateTime.now());
+        var attempt = PostingAnalysisAttempt.first(row, submission(3));
+        given(postings.findForAnalysisUpdate("p", 1L)).willReturn(Optional.of(detailed));
+        given(analyses.findByPosting_JobPostingIdAndJdVersion(10L, 2)).willReturn(Optional.of(row));
+        given(attempts.findByEventId("current")).willReturn(Optional.of(attempt));
+
+        Logger logger = (Logger) LoggerFactory.getLogger(PostingJdAnalysisService.class);
+        ListAppender<ILoggingEvent> logs = new ListAppender<>();
+        logs.start();
+        logger.addAppender(logs);
+        try {
+            handler.handle(EventEnvelope.result(handler.support(), mapper.readTree("""
+                    {"applicant_id":1,"posting_public_id":"p","outcome":"SUCCEEDED","jd_status":"INSUFFICIENT"}
+                    """), "reply", "current"));
+        } finally {
+            logger.detachAppender(logs);
+        }
+
+        assertThat(row.getStatus()).isEqualTo(PostingJdAnalysis.Status.FAILED);
+        assertThat(row.getErrorStage()).isEqualTo("RESULT_ACCEPTANCE");
+        assertThat(row.getErrorCode()).isEqualTo("JD_CONTENT_INSUFFICIENT");
+        assertThat(row.getJdStatus()).isNull();
+        assertThat(attempt.isFailed()).isTrue();
+        assertThat(attempt.isAcceptedSuccess()).isFalse();
+        then(documentRequests).shouldHaveNoInteractions();
+        assertThat(logs.list).singleElement().satisfies(event -> {
+            assertThat(event.getLevel()).isEqualTo(Level.WARN);
+            assertThat(event.getFormattedMessage())
+                    .contains("postingPublicId=p", "jdVersion=2", "reason=JD_CONTENT_INSUFFICIENT")
+                    .doesNotContain("비공개 공고 본문");
+        });
     }
 
     @Test
@@ -240,7 +283,7 @@ class PostingJdAnalysisServiceTest {
 
     private EventEnvelope<JsonNode> success(String postingId, int version, String correlation) {
         JsonNode data = mapper.createObjectNode().put("applicant_id", 1).put("posting_public_id", postingId)
-                .put("jd_version", version).put("outcome", "SUCCEEDED").put("jd_status", "INSUFFICIENT");
+                .put("jd_version", version).put("outcome", "SUCCEEDED").put("jd_status", "OK").put("job", "개발");
         return EventEnvelope.result(EventType.POSTING_JD_ANALYSIS_COMPLETED, data, "reply", correlation);
     }
 }

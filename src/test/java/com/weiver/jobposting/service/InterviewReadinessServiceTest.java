@@ -36,6 +36,7 @@ import static com.weiver.jobposting.type.PostingAnalysisGuidanceType.ANALYSIS_IN
 import static com.weiver.jobposting.type.PostingAnalysisGuidanceType.ANALYSIS_NOT_STARTED;
 import static com.weiver.jobposting.type.PostingAnalysisGuidanceType.DOCUMENT_ANALYSIS_FAILED;
 import static com.weiver.jobposting.type.PostingAnalysisGuidanceType.JD_ANALYSIS_FAILED;
+import static com.weiver.jobposting.type.PostingAnalysisGuidanceType.JD_CONTENT_INSUFFICIENT;
 import static com.weiver.jobposting.type.PostingAnalysisGuidanceType.JOB_ROLE_UNRESOLVED;
 import static com.weiver.jobposting.type.PostingAnalysisGuidanceType.PORTFOLIO_NOT_ANALYZED;
 import static com.weiver.jobposting.type.PostingAnalysisProgressStatus.COMPLETED;
@@ -101,7 +102,7 @@ class InterviewReadinessServiceTest {
 
     // ===================== 상태 전환 표 =====================
 
-    enum Jd { NONE, REQUESTED, FAILED, SUCCEEDED }
+    enum Jd { NONE, REQUESTED, FAILED, REJECTED_INSUFFICIENT, SUCCEEDED }
 
     enum Doc { NONE, REQUESTED, AI_FAILED, REJECTED_PORTFOLIO, REJECTED_JOB_ROLE, SUCCEEDED }
 
@@ -112,6 +113,7 @@ class InterviewReadinessServiceTest {
             cases.add(Arguments.of(Jd.NONE, doc, NOT_STARTED, ANALYSIS_NOT_STARTED, false, false));
             cases.add(Arguments.of(Jd.REQUESTED, doc, JD_ANALYZING, ANALYSIS_IN_PROGRESS, false, false));
             cases.add(Arguments.of(Jd.FAILED, doc, JD_FAILED, JD_ANALYSIS_FAILED, true, false));
+            cases.add(Arguments.of(Jd.REJECTED_INSUFFICIENT, doc, JD_FAILED, JD_CONTENT_INSUFFICIENT, true, false));
         }
         cases.add(Arguments.of(Jd.SUCCEEDED, Doc.NONE, NOT_STARTED, ANALYSIS_NOT_STARTED, false, false));
         cases.add(Arguments.of(Jd.SUCCEEDED, Doc.REQUESTED, DOCUMENT_ANALYZING, ANALYSIS_IN_PROGRESS, false, false));
@@ -132,6 +134,8 @@ class InterviewReadinessServiceTest {
             PostingJdAnalysis jd = jdRow(1);
             if (jdState == Jd.FAILED) {
                 jd.fail("FETCH", "TIMEOUT");
+            } else if (jdState == Jd.REJECTED_INSUFFICIENT) {
+                jd.fail("RESULT_ACCEPTANCE", "JD_CONTENT_INSUFFICIENT");
             } else if (jdState == Jd.SUCCEEDED) {
                 jd.succeed(JdStatus.OK, null);
             }
@@ -183,6 +187,16 @@ class InterviewReadinessServiceTest {
     }
 
     @Test
+    @DisplayName("AI가 실패로 보낸 코드가 거절 사유와 같아도 서버가 거절한 행이 아니면 일반 JD 실패로 안내한다")
+    void evaluate_AiFailureCodeIsNotInterpreted() {
+        // given
+        jdRow(1).fail("JD_ANALYSIS", "JD_CONTENT_INSUFFICIENT");
+
+        // when & then
+        assertThat(service.evaluate(USER, POSTING).guidance()).isEqualTo(JD_ANALYSIS_FAILED);
+    }
+
+    @Test
     @DisplayName("이전 JD 버전이 성공했으면 공고 수정으로 생긴 새 JD 요청이 진행 중·실패여도 JD 단계는 완료다")
     void evaluate_AnyJdSuccessCompletesJdStage() {
         // given
@@ -205,7 +219,7 @@ class InterviewReadinessServiceTest {
     @DisplayName("JD 성공 뒤 서류 요청 행이 없으면 진행 중이 아니라 NOT_STARTED다")
     void evaluate_NoDocumentRequestIsNotStarted() {
         // given
-        jdRow(1).succeed(JdStatus.INSUFFICIENT, null);
+        jdRow(1).succeed(JdStatus.OK, null);
 
         // when
         InterviewReadiness readiness = service.evaluate(USER, POSTING);

@@ -258,8 +258,8 @@ class PostingAnalysisRecoveryIntegrationTest {
     // ===================== 1. JD 실패 후 동일 입력 재시도 =====================
 
     @Test
-    @DisplayName("1. JD 실패 후 동일 입력을 새 요청 ID로 재시도해 INSUFFICIENT로 성공하면 JD 1회 성공으로 인정되고 공고가 잠긴다")
-    void jdFailureThenSameInputRetrySucceedsWithInsufficient() {
+    @DisplayName("1. JD 실패 후 동일 입력 재시도가 INSUFFICIENT면 실패로 두고 잠금을 풀며, 다시 재시도해 OK면 JD 1회 성공으로 인정되고 공고가 잠긴다")
+    void jdFailureThenSameInputRetryRejectsInsufficientAndAcceptsOk() {
         // given
         Applicant owner = newApplicant();
         ApplicantJobPosting posting = newPosting(owner);
@@ -290,7 +290,7 @@ class PostingAnalysisRecoveryIntegrationTest {
         assertThat(failedReadiness.retryable()).isTrue();
         assertThat(failedReadiness.available()).isFalse();
 
-        // when: 동일 입력(jdVersion=1)으로 새 eventId(J2) 재시도 후 INSUFFICIENT 성공
+        // when: 동일 입력(jdVersion=1)으로 새 eventId(J2) 재시도했으나 INSUFFICIENT 회신
         String j2 = UUID.randomUUID().toString();
         tx.executeWithoutResult(status -> {
             ApplicantJobPosting locked = postings.findByIdForUpdate(posting.getJobPostingId()).orElseThrow();
@@ -299,22 +299,40 @@ class PostingAnalysisRecoveryIntegrationTest {
             assertThat(retried.getJdVersion()).isEqualTo(1);
         });
         sendJdSuccess(owner, posting, 1, j2, JdStatus.INSUFFICIENT);
+        await().atMost(Duration.ofSeconds(10)).until(() -> !attempts.findByEventId(j2).orElseThrow().isRequested());
+
+        // then: 최초 성공이 아니고 공고·서류 잠금이 풀린다
+        assertThat(attempts.findByEventId(j2).orElseThrow().isFailed()).isTrue();
+        assertThat(attemptService.acceptedEventId(posting.getJobPostingId(), Stage.JD)).isEmpty();
+        PostingAnalysisEligibility afterInsufficient = evaluateLocked(posting.getJobPostingId(), t0.plusMinutes(3));
+        assertThat(afterInsufficient.decision()).isEqualTo(PostingAnalysisActionDecision.RETRY_JD);
+        assertThat(afterInsufficient.postingLocked()).isFalse();
+        assertThat(afterInsufficient.documentLocked()).isFalse();
+        assertThat(afterInsufficient.lastFailureCause()).isEqualTo(PostingAnalysisFailureCause.RESULT_REJECTED);
+        assertThat(afterInsufficient.lastErrorCode()).isEqualTo("JD_CONTENT_INSUFFICIENT");
+
+        // when: 고치지 않은 동일 입력을 새 eventId(J3)로 다시 재시도해 OK 성공
+        String j3 = UUID.randomUUID().toString();
+        tx.executeWithoutResult(status -> attemptService.openJdAttempt(
+                postings.findByIdForUpdate(posting.getJobPostingId()).orElseThrow(), null, j3, t0.plusMinutes(4))
+                .orElseThrow());
+        sendJdSuccess(owner, posting, 1, j3, JdStatus.OK);
         await().atMost(Duration.ofSeconds(10)).until(() ->
                 attemptService.acceptedEventId(posting.getJobPostingId(), Stage.JD).isPresent());
 
-        // then: 최초 입력 행 eventId(J1)는 보존되고 최초 성공 요청 ID는 J2, 공고 잠금·서류 편집 가능
+        // then: 최초 입력 행 eventId(J1)는 보존되고 최초 성공 요청 ID는 J3, 공고 잠금·서류 편집 가능
         assertThat(jdAnalyses.findByPosting_JobPostingIdAndJdVersion(posting.getJobPostingId(), 1).orElseThrow().getEventId())
                 .isEqualTo(j1);
-        assertThat(attemptService.acceptedEventId(posting.getJobPostingId(), Stage.JD)).contains(j2);
-        assertThat(attempts.findAllByPostingIdAndStageOrderByAttemptIdAsc(posting.getJobPostingId(), Stage.JD)).hasSize(2);
+        assertThat(attemptService.acceptedEventId(posting.getJobPostingId(), Stage.JD)).contains(j3);
+        assertThat(attempts.findAllByPostingIdAndStageOrderByAttemptIdAsc(posting.getJobPostingId(), Stage.JD)).hasSize(3);
 
-        PostingAnalysisEligibility afterJdSuccess = evaluateLocked(posting.getJobPostingId(), t0.plusMinutes(3));
+        PostingAnalysisEligibility afterJdSuccess = evaluateLocked(posting.getJobPostingId(), t0.plusMinutes(5));
         assertThat(afterJdSuccess.decision()).isEqualTo(PostingAnalysisActionDecision.START_DOCUMENT);
         assertThat(afterJdSuccess.postingLocked()).isTrue();
         assertThat(afterJdSuccess.documentLocked()).isFalse();
         assertThat(afterJdSuccess.reusesAcceptedJd()).isTrue();
-        assertThat(afterJdSuccess.acceptedJd().eventId()).isEqualTo(j2);
-        assertThat(afterJdSuccess.acceptedJd().jdStatus()).isEqualTo(JdStatus.INSUFFICIENT);
+        assertThat(afterJdSuccess.acceptedJd().eventId()).isEqualTo(j3);
+        assertThat(afterJdSuccess.acceptedJd().jdStatus()).isEqualTo(JdStatus.OK);
     }
 
     // ===================== 2. JD 성공 후 서류만 재시도 (동일 입력 + 직무/PDF 보완) =====================
@@ -366,12 +384,12 @@ class PostingAnalysisRecoveryIntegrationTest {
     }
 
     @Test
-    @DisplayName("2-b. JD INSUFFICIENT 후 직무 누락·PDF 오류로 실패하면 공고 잠금을 유지한 채 서류 보완·PDF 교체 후 서류만 재시도해 성공한다")
+    @DisplayName("2-b. JD 성공 후 직무 누락·PDF 오류로 실패하면 공고 잠금을 유지한 채 서류 보완·PDF 교체 후 서류만 재시도해 성공한다")
     void jobRoleUnresolvedAndPdfErrorRecoverByDocumentOnlyRetry() {
         // given
         Applicant owner = newApplicant();
         ApplicantJobPosting posting = newPosting(owner);
-        String j1 = createAcceptedJd(posting, JdStatus.INSUFFICIENT);
+        String j1 = createAcceptedJd(posting, JdStatus.OK);
         PostingDocumentSubmission sub1 = createSubmission(posting, 1, "portfolios/corrupted.pdf");
         OffsetDateTime t0 = OffsetDateTime.now();
         String d1 = UUID.randomUUID().toString();
@@ -830,8 +848,8 @@ class PostingAnalysisRecoveryIntegrationTest {
                 LookupStatus.SUCCEEDED,
                 new PostingJdAnalysisCompletedData(
                         owner.getApplicantId(), posting.getPublicId(), 1,
-                        PostingJdAnalysisCompletedData.Outcome.SUCCEEDED, null, JdStatus.INSUFFICIENT,
-                        null, null, null, List.of(), List.of(), List.of(), List.of())));
+                        PostingJdAnalysisCompletedData.Outcome.SUCCEEDED, null, JdStatus.OK,
+                        "DEVELOPER", "BACKEND", null, List.of(), List.of(), List.of(), List.of())));
 
         // when
         ReconciliationResult result = reconciliationService.reconcileDelayedAttempt(j1, t0.plusMinutes(6));
@@ -846,6 +864,45 @@ class PostingAnalysisRecoveryIntegrationTest {
         JsonNode body = readTree(nextMessage.getBody());
         assertThat(body.path("event_type").asText()).isEqualTo(EventType.POSTING_DOCUMENT_ANALYSIS_REQUESTED.name());
         assertThat(body.at("/data/submission_version").asInt()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("9-a-2. 대조로 회수한 JD 성공 결과가 INSUFFICIENT면 실패로 거절해 서류 분석 없이 잠금을 풀고 면접을 막는다")
+    void rejectsInsufficientJdFromReconciliation() {
+        // given
+        Applicant owner = newApplicant();
+        ApplicantJobPosting posting = newPosting(owner);
+        PostingDocumentSubmission sub1 = createSubmission(posting, 1, "portfolios/a.pdf");
+        OffsetDateTime t0 = OffsetDateTime.now().minusMinutes(10);
+        String j1 = UUID.randomUUID().toString();
+        tx.executeWithoutResult(status -> attemptService.openJdAttempt(
+                postings.findByIdForUpdate(posting.getJobPostingId()).orElseThrow(), sub1, j1, t0).orElseThrow());
+        lookupClient.stub(req -> PostingAnalysisStatusCheckCompletedData.jdOutcome(
+                req.originalEventId(), LookupStatus.SUCCEEDED,
+                new PostingJdAnalysisCompletedData(
+                        owner.getApplicantId(), posting.getPublicId(), 1,
+                        PostingJdAnalysisCompletedData.Outcome.SUCCEEDED, null, JdStatus.INSUFFICIENT,
+                        null, null, null, List.of(), List.of(), List.of(), List.of())));
+
+        // when
+        ReconciliationResult result = reconciliationService.reconcileDelayedAttempt(j1, t0.plusMinutes(6));
+
+        // then
+        assertThat(result.outcome()).isEqualTo(ReconciliationOutcome.REJECTED_AI_SUCCESS_AS_FAILED);
+        PostingJdAnalysis jd = jdAnalyses.findByEventId(j1).orElseThrow();
+        assertThat(jd.isFailed()).isTrue();
+        assertThat(jd.getErrorStage()).isEqualTo("RESULT_ACCEPTANCE");
+        assertThat(jd.getErrorCode()).isEqualTo("JD_CONTENT_INSUFFICIENT");
+        assertThat(attempts.findByEventId(j1).orElseThrow().isFailed()).isTrue();
+        assertThat(attemptService.acceptedEventId(posting.getJobPostingId(), Stage.JD)).isEmpty();
+        PostingAnalysisEligibility eligibility = evaluateLocked(posting.getJobPostingId(), t0.plusMinutes(7));
+        assertThat(eligibility.postingLocked()).isFalse();
+        assertThat(eligibility.documentLocked()).isFalse();
+        InterviewReadiness readiness = readinessService.evaluate(owner.getPublicId(), posting.getPublicId());
+        assertThat(readiness.available()).isFalse();
+        assertThat(readiness.retryable()).isTrue();
+        assertThat(readiness.guidance()).isEqualTo(PostingAnalysisGuidanceType.JD_CONTENT_INSUFFICIENT);
+        assertThat(rabbit.receive(rabbitProperties.aiQueue(), 500)).isNull();
     }
 
     @Test
@@ -948,7 +1005,7 @@ class PostingAnalysisRecoveryIntegrationTest {
         // given
         Applicant owner = newApplicant();
         ApplicantJobPosting posting = newPosting(owner);
-        createAcceptedJd(posting, JdStatus.INSUFFICIENT);
+        createAcceptedJd(posting, JdStatus.OK);
         PostingDocumentSubmission sub1 = createSubmission(posting, 1, null);
         OffsetDateTime t0 = OffsetDateTime.now().minusMinutes(15);
         String d1 = UUID.randomUUID().toString();
@@ -1445,14 +1502,14 @@ class PostingAnalysisRecoveryIntegrationTest {
     @Test
     void currentSuccessfulVersionSupportsDocumentsWithoutReplacingFirstSuccess() {
         var posting = newPosting(newApplicant());
-        String original = createAcceptedJd(posting, JdStatus.INSUFFICIENT);
+        String original = createAcceptedJd(posting, JdStatus.OK);
         var submission = createSubmission(posting, 1, null);
         tx.executeWithoutResult(status -> {
             var locked = postings.findByIdForUpdate(posting.getJobPostingId()).orElseThrow();
             locked.update("회사", "새 직무", "수정 본문", null);
             var now = OffsetDateTime.now();
             var jd = jdAnalyses.save(new PostingJdAnalysis(locked, 2, UUID.randomUUID().toString(), now));
-            jd.succeed(JdStatus.INSUFFICIENT, null, now);
+            jd.succeed(JdStatus.OK, null, now);
             var attempt = attemptService.openDocumentAttempt(locked, submission, UUID.randomUUID().toString(), now);
             assertThat(attempt.orElseThrow().getJdVersion()).isEqualTo(2);
             assertThat(attemptService.acceptedEventId(locked.getJobPostingId(), Stage.JD)).contains(original);
@@ -1472,7 +1529,7 @@ class PostingAnalysisRecoveryIntegrationTest {
     @Test
     void delayedScanIncludesLegacyDocumentOnce() {
         var posting = newPosting(newApplicant());
-        String jd = createAcceptedJd(posting, JdStatus.INSUFFICIENT);
+        String jd = createAcceptedJd(posting, JdStatus.OK);
         var submission = createSubmission(posting, 1, null);
         String id = UUID.randomUUID().toString();
         documentAnalyses.save(PostingDocumentAnalysis.request(submission, jdAnalyses.findByEventId(jd).orElseThrow(),
@@ -1552,7 +1609,7 @@ class PostingAnalysisRecoveryIntegrationTest {
 
         Map<String, Object> response = Map.of("original_event_id", original, "stage", "JD", "status", "SUCCEEDED",
                 "jd_result", Map.of("applicant_id", owner.getApplicantId(), "posting_public_id", posting.getPublicId(),
-                        "jd_version", 1, "outcome", "SUCCEEDED", "jd_status", "INSUFFICIENT"));
+                        "jd_version", 1, "outcome", "SUCCEEDED", "jd_status", "OK", "job", "DEVELOPER", "role", "BACKEND"));
         publishResult(EventType.POSTING_ANALYSIS_STATUS_CHECK_COMPLETED, original, response);
         publishResult(EventType.POSTING_ANALYSIS_STATUS_CHECK_COMPLETED, check,
                 Map.of("original_event_id", original, "stage", "JD", "status", "NOT_FOUND"));

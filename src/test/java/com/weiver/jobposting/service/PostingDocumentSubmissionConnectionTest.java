@@ -166,7 +166,7 @@ class PostingDocumentSubmissionConnectionTest {
         jdbc.update("""
                 insert into posting_jd_analyses
                     (job_posting_id, jd_version, event_id, status, jd_status, requested_at, finished_at)
-                select job_posting_id, jd_version, ?, 'SUCCEEDED', 'INSUFFICIENT', now(), now()
+                select job_posting_id, jd_version, ?, 'SUCCEEDED', 'OK', now(), now()
                 from applicant_job_postings where public_id = ?
                 """, UUID.randomUUID().toString(), posting);
 

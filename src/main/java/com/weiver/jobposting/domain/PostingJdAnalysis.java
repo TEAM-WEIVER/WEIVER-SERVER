@@ -103,6 +103,11 @@ public class PostingJdAnalysis {
         this.finishedAt = Objects.requireNonNull(finishedAt, "finishedAt must not be null");
     }
 
+    /** 서버가 성공 회신을 거절해 실패한 행인지. */
+    public boolean isRejectedOnAcceptance() {
+        return isFailed() && PostingDocumentAnalysis.RESULT_ACCEPTANCE_STAGE.equals(errorStage);
+    }
+
     private void requireRequested() {
         if (!isRequested()) {
             throw new IllegalStateException("JD 분석이 REQUESTED 상태가 아닙니다: " + status);
