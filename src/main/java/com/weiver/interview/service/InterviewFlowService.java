@@ -543,6 +543,8 @@ public class InterviewFlowService {
             case ANALYSIS_NOT_STARTED -> "공고 분석을 시작하지 않았습니다. 분석을 완료한 뒤 면접을 진행해 주세요.";
             case ANALYSIS_IN_PROGRESS -> "공고 분석이 진행 중입니다. 분석이 끝난 뒤 면접을 진행해 주세요.";
             case JD_ANALYSIS_FAILED -> "공고 내용 분석에 실패했습니다. 분석을 다시 요청해 주세요.";
+            case JD_CONTENT_INSUFFICIENT ->
+                    "공고 내용이 부족합니다. 자격요건과 주요업무를 보완한 뒤 분석을 다시 요청해 주세요.";
             case DOCUMENT_ANALYSIS_FAILED -> "지원 서류 분석에 실패했습니다. 분석을 다시 요청해 주세요.";
             case PORTFOLIO_NOT_ANALYZED ->
                     "포트폴리오를 분석하지 못했습니다. 포트폴리오 파일을 확인한 뒤 분석을 다시 요청해 주세요.";

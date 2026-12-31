@@ -332,12 +332,25 @@ class PostingDocumentAnalysisHttpTest {
     }
 
     @Test
-    @DisplayName("b. JD가 INSUFFICIENT여도 서류 분석이 성공하면 COMPLETED·면접 가능이다")
-    void insufficientJdSuccess() {
+    @DisplayName("b. JD가 INSUFFICIENT면 JD_FAILED·JD_CONTENT_INSUFFICIENT로 막고 잠금을 풀며, 공고를 고쳐 다시 분석한 OK는 최초 성공으로 인정한다")
+    void insufficientJdRecoversAfterPostingEdit() {
         Owner owner = owner();
-        String posting = analyzingPosting(owner, "INSUFFICIENT");
+        String posting = completePosting(owner, "a.pdf");
+        accepted(analyze(owner.auth(), posting));
 
-        replyDocument(documentRequest(posting, 1, 1), owner, posting, success());
+        replyJdSuccess(jdRequest(posting, 1), owner, posting, "INSUFFICIENT");
+
+        assertState(awaitStatus(owner, posting, "JD_FAILED"), "JD_FAILED", false, "JD_CONTENT_INSUFFICIENT", true);
+        expectRequests(posting, DOCUMENT_REQUESTED, 0);
+        assertThat(addCertificate(owner.auth(), posting, "SQLD").getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(patchPosting(owner.auth(), posting, "{\"description\":\"자격요건과 주요업무를 보완한 본문\"}")
+                .getStatusCode()).isEqualTo(HttpStatus.OK);
+        // 다시 분석하기 전까지 안내가 남는다.
+        assertState(state(owner, posting), "JD_FAILED", false, "JD_CONTENT_INSUFFICIENT", true);
+
+        assertThat(accepted(analyze(owner.auth(), posting)).path("requestedStage").asText()).isEqualTo("JD");
+        replyJdSuccess(jdRequest(posting, 2), owner, posting, "OK");
+        replyDocument(documentRequest(posting, 2, 2), owner, posting, success());
 
         assertState(awaitStatus(owner, posting, "COMPLETED"), "COMPLETED", true, null, false);
     }

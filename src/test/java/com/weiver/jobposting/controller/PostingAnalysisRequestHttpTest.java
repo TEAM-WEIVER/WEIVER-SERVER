@@ -61,7 +61,6 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -378,10 +377,9 @@ class PostingAnalysisRequestHttpTest {
 
     // ===================== 6. JD 성공 → 서류 자동 연결 =====================
 
-    @ParameterizedTest(name = "jd_status={0}")
-    @ValueSource(strings = {"OK", "INSUFFICIENT"})
-    @DisplayName("6. JD가 성공(OK·INSUFFICIENT)하면 분석하기에서 확정한 제출본 버전으로 서류 분석을 자동 요청하고, 서류 실패 뒤 분석하기는 JD 없이 서류만 요청한다")
-    void chainsDocumentWithPinnedSubmission(String jdStatus) {
+    @Test
+    @DisplayName("6. JD가 성공하면 분석하기에서 확정한 제출본 버전으로 서류 분석을 자동 요청하고, 서류 실패 뒤 분석하기는 JD 없이 서류만 요청한다")
+    void chainsDocumentWithPinnedSubmission() {
         Owner owner = owner();
         String posting = readyPosting(owner, "a.pdf");
         // 분석 전에 제출본 1을 만들고 서류를 고쳐, 분석하기가 새 제출본 2를 확정하게 한다.
@@ -392,7 +390,7 @@ class PostingAnalysisRequestHttpTest {
         assertThat(attempts(posting)).singleElement()
                 .satisfies(row -> assertThat(row).containsEntry("stage", "JD").containsEntry("submission_version", 2));
 
-        succeedJd(owner, posting, jd, PostingJdAnalysis.JdStatus.valueOf(jdStatus));
+        succeedJd(owner, posting, jd, PostingJdAnalysis.JdStatus.OK);
 
         JsonNode document = documentRequest(posting, 1, 2);
         assertThat(document.at("/data/essay/0/answer").asText()).isEqualTo("고친 답변");
@@ -630,19 +628,18 @@ class PostingAnalysisRequestHttpTest {
                 + "where job_posting_id = ?", postingId(posting))).isEqualTo(portfolioBefore);
     }
 
-    // ===================== 14. JD INSUFFICIENT + 직무 추론 실패 =====================
+    // ===================== 14. JD 성공 + 직무 추론 실패 =====================
 
     @Test
-    @DisplayName("14. JD가 INSUFFICIENT로 성공하고 서류 회신이 JOB_ROLE_UNRESOLVED로 거절되면 JD 최초 성공은 유지돼 공고 수정은 409 POSTING_JD_LOCKED, 서류 편집은 허용되고 보완 뒤 분석하기는 JD 없이 새 제출본으로 서류만 1건 요청한다")
-    void insufficientJdWithUnresolvedJobRole() {
+    @DisplayName("14. JD가 성공하고 서류 회신이 JOB_ROLE_UNRESOLVED로 거절되면 JD 최초 성공은 유지돼 공고 수정은 409 POSTING_JD_LOCKED, 서류 편집은 허용되고 보완 뒤 분석하기는 JD 없이 새 제출본으로 서류만 1건 요청한다")
+    void succeededJdWithUnresolvedJobRole() {
         Owner owner = owner();
         String posting = readyPosting(owner, "a.pdf");
         accepted(analyze(owner.auth(), posting));
         String jd = jdRequest(posting, 1).path("event_id").asText();
-        succeedJd(owner, posting, jd, PostingJdAnalysis.JdStatus.INSUFFICIENT);
+        succeedJd(owner, posting, jd, PostingJdAnalysis.JdStatus.OK);
         JsonNode first = documentRequest(posting, 1, 1);
         Map<String, Object> unresolved = documentSuccess("pdf");
-        unresolved.put("jd_status", "INSUFFICIENT");
         unresolved.put("job", null);
         unresolved.put("role", null);
         replyDocument(owner, posting, first, unresolved);

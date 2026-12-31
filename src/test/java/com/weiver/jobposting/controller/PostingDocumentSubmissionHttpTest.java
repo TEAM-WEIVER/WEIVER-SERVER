@@ -273,14 +273,14 @@ class PostingDocumentSubmissionHttpTest {
                     "f".repeat(64), null, OffsetDateTime.now()));
         });
         jdService.complete(next, new PostingJdAnalysisCompletedData(applicant, posting, 1,
-                PostingJdAnalysisCompletedData.Outcome.SUCCEEDED, null, PostingJdAnalysis.JdStatus.INSUFFICIENT,
-                null, null, null, List.of(), List.of(), List.of(), List.of()));
+                PostingJdAnalysisCompletedData.Outcome.SUCCEEDED, null, PostingJdAnalysis.JdStatus.OK,
+                "개발", "백엔드", null, List.of(), List.of(), List.of(), List.of()));
         assertThat(analysisCount(posting)).isZero();
         expectRequests(posting, DOCUMENT_REQUESTED, 0);
     }
 
     @Test
-    @DisplayName("JD 재시도는 제출본을 고정하고 지연 회신을 무시하며 INSUFFICIENT도 최초 성공으로 인정한다")
+    @DisplayName("JD 재시도는 제출본을 고정하고 지연 회신을 무시하며 재시도의 성공을 최초 성공으로 인정한다")
     void retriesFailedJdOnce() {
         Owner owner = owner();
         String posting = completePosting(owner, "retry.pdf");
@@ -299,8 +299,8 @@ class PostingDocumentSubmissionHttpTest {
         assertThat(next).isNotEqualTo(first);
         assertThat(attempts.findByEventId(next).orElseThrow().getSubmissionVersion()).isEqualTo(1);
         var success = new PostingJdAnalysisCompletedData(applicant, posting, 1,
-                PostingJdAnalysisCompletedData.Outcome.SUCCEEDED, null, PostingJdAnalysis.JdStatus.INSUFFICIENT,
-                null, null, null, List.of(), List.of(), List.of(), List.of());
+                PostingJdAnalysisCompletedData.Outcome.SUCCEEDED, null, PostingJdAnalysis.JdStatus.OK,
+                "개발", "백엔드", null, List.of(), List.of(), List.of(), List.of());
         jdService.complete(first, success);
         assertThat(analysisCount(posting)).isZero();
         jdService.complete(next, success);
@@ -633,16 +633,23 @@ class PostingDocumentSubmissionHttpTest {
     }
 
     @Test
-    @DisplayName("D. JD 내용이 부족해도(SUCCEEDED·INSUFFICIENT) 서류 분석을 요청한다")
-    void requestsWithInsufficientJd() {
+    @DisplayName("D. JD 내용이 부족하면(SUCCEEDED·INSUFFICIENT) JD를 실패로 저장하고 서류 분석을 요청하지 않는다")
+    void doesNotRequestWithInsufficientJd() {
         Owner owner = owner();
         String posting = completePosting(owner, "a.pdf");
         accepted(analyze(owner.auth(), posting));
-        completeJd(owner, posting, 1, "INSUFFICIENT");
+        JsonNode jdRequest = jdRequest(posting, 1);
+        replyJd(jdRequest, owner, posting, "INSUFFICIENT", 1);
+        await().atMost(Duration.ofSeconds(10)).until(() ->
+                !attempts.findByEventId(jdRequest.path("event_id").asText()).orElseThrow().isRequested());
 
-        documentRequest(posting, 1, 1);
-        assertThat(jdAnalyses.findCurrent(postingId(posting), 1).orElseThrow().getJdStatus())
-                .isEqualTo(PostingJdAnalysis.JdStatus.INSUFFICIENT);
+        PostingJdAnalysis jd = jdAnalyses.findByPosting_JobPostingIdAndJdVersion(postingId(posting), 1).orElseThrow();
+        assertThat(jd.getStatus()).isEqualTo(PostingJdAnalysis.Status.FAILED);
+        assertThat(jd.getErrorStage()).isEqualTo("RESULT_ACCEPTANCE");
+        assertThat(jd.getErrorCode()).isEqualTo("JD_CONTENT_INSUFFICIENT");
+        assertThat(attemptService.acceptedEventId(postingId(posting), Stage.JD)).isEmpty();
+        assertThat(analysisCount(posting)).isZero();
+        expectRequests(posting, DOCUMENT_REQUESTED, 0);
     }
 
     @Test
@@ -755,7 +762,7 @@ class PostingDocumentSubmissionHttpTest {
         transactions.executeWithoutResult(status -> {
             jdService.complete(jdRequest.path("event_id").asText(), new PostingJdAnalysisCompletedData(
                     applicantId(owner), waiting, null, PostingJdAnalysisCompletedData.Outcome.SUCCEEDED, null,
-                    PostingJdAnalysis.JdStatus.INSUFFICIENT, null, null, null, List.of(), List.of(), List.of(), List.of()));
+                    PostingJdAnalysis.JdStatus.OK, "개발", "백엔드", null, List.of(), List.of(), List.of(), List.of()));
             assertThat(analysisCount(waiting)).isEqualTo(1);
             status.setRollbackOnly();
         });

@@ -127,7 +127,7 @@ class PostingDocumentAnalysisResultServiceTest {
     }
 
     @Test
-    @DisplayName("JD가 INSUFFICIENT여도 인정 조건을 갖춘 성공 회신을 저장한다")
+    @DisplayName("서류 회신의 jd_status가 INSUFFICIENT여도 판정에 쓰지 않고 인정 조건을 갖춘 성공 회신을 저장한다")
     void complete_StoresSuccessWithInsufficientJd() {
         // when
         service.complete(REQUEST, new PostingDocumentAnalysisCompletedData(APPLICANT_ID, POSTING, 2, 3,

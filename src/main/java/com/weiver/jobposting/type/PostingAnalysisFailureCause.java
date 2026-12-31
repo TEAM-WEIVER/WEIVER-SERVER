@@ -11,7 +11,7 @@ import com.weiver.jobposting.domain.PostingDocumentAnalysis;
 public enum PostingAnalysisFailureCause {
     /** AI가 명시적으로 FAILED를 회신했다(정상 완료 이벤트 또는 AI 상태 대조 결과). */
     AI_EXPLICIT_FAILURE,
-    /** AI가 SUCCEEDED를 회신했으나 서버 수락 조건(PDF 미분석·직군/직무 누락)을 충족하지 못했다. */
+    /** AI가 SUCCEEDED를 회신했으나 서버 수락 조건(공고 내용 부족·PDF 미분석·직군/직무 누락)을 충족하지 못했다. */
     RESULT_REJECTED,
     /** DB 커밋 후 RabbitMQ 발행 단계에서 동기 전송 실패 또는 브로커 NACK으로 미전달이 확정됐다. */
     PUBLISH_FAILED,

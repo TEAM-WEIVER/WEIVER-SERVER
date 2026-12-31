@@ -14,7 +14,8 @@ public record PostingDocumentAnalysisResponseDTO(
         PostingAnalysisProgressStatus analysisStatus,
         @Schema(description = "인정된 성공이 없고 가장 최근 분석이 실패해 다시 시도할 수 있는지") boolean retryable,
         @Schema(description = "지금 면접을 시작할 수 있는지") boolean interviewAvailable,
-        @Schema(description = "면접을 시작할 수 없을 때의 안내. 시작할 수 있으면 null", nullable = true)
+        @Schema(description = "면접을 시작할 수 없을 때의 안내. 시작할 수 있으면 null. "
+                + "JD_CONTENT_INSUFFICIENT면 공고 내용을 보완한 뒤 다시 분석해야 한다", nullable = true)
         PostingAnalysisGuidanceType guidance
 ) {
     public static PostingDocumentAnalysisResponseDTO from(InterviewReadiness readiness) {

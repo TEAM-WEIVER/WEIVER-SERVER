@@ -537,12 +537,12 @@ class PostingInterviewFlowIntegrationTest {
     }
 
     @Test
-    @DisplayName("#261: 공통 분석 이력이 없는 구직자도 JD INSUFFICIENT 뒤 서류에서 직무가 확정되면 포트폴리오 없이 시작한다")
-    void start_NewApplicantWithoutPortfolio_AfterInsufficientJd() throws Exception {
+    @DisplayName("#261: 공통 분석 이력이 없는 구직자도 JD 성공 뒤 서류에서 직무가 확정되면 포트폴리오 없이 시작한다")
+    void start_NewApplicantWithoutPortfolio_AfterJdSuccess() throws Exception {
         // given
         Applicant applicant = newApplicant();
         String posting = newPosting(applicant);
-        replyJd(applicant, posting, requestJd(applicant, posting), Map.of("outcome", "SUCCEEDED", "jd_status", "INSUFFICIENT"));
+        replyJd(applicant, posting, requestJd(applicant, posting), JD_SUCCESS);
         JsonNode documentRequest = nextMessage(EventType.POSTING_DOCUMENT_ANALYSIS_REQUESTED);
         assertThat(documentRequest.at("/data/posting_public_id").asText()).isEqualTo(posting);
         replyDocument(posting, documentRequest.path("event_id").asText(), "DEVELOPER", "BACKEND", "none", null);
@@ -561,11 +561,15 @@ class PostingInterviewFlowIntegrationTest {
         }
     }
 
+    private static final Map<String, Object> JD_SUCCESS =
+            Map.of("outcome", "SUCCEEDED", "jd_status", "OK", "job", "개발", "role", "백엔드");
+
     /** 시작할 수 없는 공고 상태. 메시지는 STOMP ERROR 프레임에 그대로 나가야 한다. */
     enum BlockedState {
         NOT_STARTED("공고 분석을 시작하지 않았습니다. 분석을 완료한 뒤 면접을 진행해 주세요."),
         JD_IN_PROGRESS("공고 분석이 진행 중입니다. 분석이 끝난 뒤 면접을 진행해 주세요."),
         JD_FAILED("공고 내용 분석에 실패했습니다. 분석을 다시 요청해 주세요."),
+        JD_INSUFFICIENT("공고 내용이 부족합니다. 자격요건과 주요업무를 보완한 뒤 분석을 다시 요청해 주세요."),
         DOCUMENT_IN_PROGRESS("공고 분석이 진행 중입니다. 분석이 끝난 뒤 면접을 진행해 주세요."),
         DOCUMENT_FAILED("지원 서류 분석에 실패했습니다. 분석을 다시 요청해 주세요."),
         PORTFOLIO_FAILED("포트폴리오를 분석하지 못했습니다. 포트폴리오 파일을 확인한 뒤 분석을 다시 요청해 주세요."),
@@ -1035,7 +1039,7 @@ class PostingInterviewFlowIntegrationTest {
             JsonNode jd = nextJd(posting);
             assertStartRejected(wire, posting, "APPLICANT_ANALYSIS_NOT_COMPLETED", BlockedState.JD_IN_PROGRESS.message);
             replyJd(applicant, posting, jd.path("event_id").asText(),
-                    Map.of("outcome", "SUCCEEDED", "jd_status", "INSUFFICIENT"));
+                    JD_SUCCESS);
             JsonNode document = nextMessage(EventType.POSTING_DOCUMENT_ANALYSIS_REQUESTED);
             assertStartRejected(wire, posting, "APPLICANT_ANALYSIS_NOT_COMPLETED", BlockedState.DOCUMENT_IN_PROGRESS.message);
             failDocument(posting, document.path("event_id").asText());
@@ -1993,6 +1997,8 @@ class PostingInterviewFlowIntegrationTest {
             case JD_IN_PROGRESS -> requestJd(applicant, posting);
             case JD_FAILED -> replyJd(applicant, posting, requestJd(applicant, posting), Map.of("outcome", "FAILED",
                     "error", Map.of("stage", "JD", "code", "INTERNAL")));
+            case JD_INSUFFICIENT -> replyJd(applicant, posting, requestJd(applicant, posting),
+                    Map.of("outcome", "SUCCEEDED", "jd_status", "INSUFFICIENT"));
             case DOCUMENT_IN_PROGRESS -> requestDocument(applicant, posting);
             case DOCUMENT_FAILED -> failDocument(posting, requestDocument(applicant, posting));
             case PORTFOLIO_FAILED -> {
@@ -2010,13 +2016,13 @@ class PostingInterviewFlowIntegrationTest {
         return nextJd(posting).path("event_id").asText();
     }
 
-    /** '분석하기' 뒤 JD가 INSUFFICIENT로 성공해 서버가 서류 분석을 요청한 상태. 서류 요청의 event_id를 돌려준다. */
+    /** '분석하기' 뒤 JD가 성공해 서버가 서류 분석을 요청한 상태. 서류 요청의 event_id를 돌려준다. */
     private String requestDocument(Applicant applicant, String posting) throws Exception {
         return documentRequestAfterJd(applicant, posting, requestJd(applicant, posting));
     }
 
     private String documentRequestAfterJd(Applicant applicant, String posting, String jdEventId) throws Exception {
-        replyJd(applicant, posting, jdEventId, Map.of("outcome", "SUCCEEDED", "jd_status", "INSUFFICIENT"));
+        replyJd(applicant, posting, jdEventId, JD_SUCCESS);
         JsonNode request = nextMessage(EventType.POSTING_DOCUMENT_ANALYSIS_REQUESTED);
         assertThat(request.at("/data/posting_public_id").asText()).isEqualTo(posting);
         return request.path("event_id").asText();

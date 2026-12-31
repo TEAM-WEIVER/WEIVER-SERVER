@@ -14,7 +14,7 @@ import java.time.OffsetDateTime;
  * <p>확정 정책:
  * <ul>
  *   <li>분석 진행 중(응답 지연 포함)에는 공고와 지원 서류 모두 잠긴다.</li>
- *   <li>JD 최초 성공 후에는 공고가 잠긴다(INSUFFICIENT 포함).</li>
+ *   <li>JD 최초 성공 후에는 공고가 잠긴다. AI가 INSUFFICIENT로 답한 공고는 JD 실패다.</li>
  *   <li>서류 최초 성공 후에는 지원 서류가 잠긴다.</li>
  *   <li>JD 실패 시 공고·서류 모두 편집 가능하고 JD부터 재시도한다.</li>
  *   <li>JD 성공 후 서류만 실패 시 공고 잠금은 유지하고 서류만 보완·재시도한다.</li>
